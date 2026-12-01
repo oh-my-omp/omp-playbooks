@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { AgentToolResult, ExtensionAPI, ExtensionContext, ToolDefinition } from "@oh-my-pi/pi-coding-agent";
+import type { AgentToolResult, ExtensionAPI, ExtensionContext, HtmlFormData, ToolDefinition } from "@oh-my-pi/pi-coding-agent";
 import { InternalUrlRouter, type ProtocolHandler } from "@oh-my-pi/pi-coding-agent/internal-urls";
 import { ptree } from "@oh-my-pi/pi-utils";
 import {
@@ -97,7 +97,7 @@ function radioHtml(name: string, question: string, options: readonly Choice<unkn
 		.join("\n")}`;
 }
 
-function chosen<T>(data: Record<string, string | number | string[]>, name: string, choices: readonly Choice<T>[], unknown: string): T {
+function chosen<T>(data: HtmlFormData, name: string, choices: readonly Choice<T>[], unknown: string): T {
 	const picked = choices.find((item) => item.value === data[name]);
 	if (picked === undefined) throw new Error(unknown);
 	return picked.choice;

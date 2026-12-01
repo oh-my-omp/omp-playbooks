@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed TypeScript types for HtmlFormData in extension
+
 ## [0.2.0] - 2026-11-28
 
 ### Breaking Changes
