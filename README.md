@@ -102,6 +102,8 @@ These commands and the `playbook_*` tools are available only in a main session r
 
 The `playbook_*` tools are registered with `loadMode: "discoverable"` and mounted by omp as bash tool commands: the model runs `playbook_<name> --help` for the description and CLI options and invokes them via `playbook_<name> --json '{…}'` (or flags); eval calls them as `await tool.playbook_<name>({…})`. The extension registers them in the main session's `session_start`, after omp has built the session, so omp mounts them with a hidden mount notice on the next prompt instead of adding them to the system prompt or tool list. Adding them therefore never changes the prompt prefix the provider caches, and a subagent session, which never registers them, carries none of them.
 
+In the transcript, a Playbook notice is an entry listing the document, the event, the Run and the blocks it concerns; the instructions it gives the model are not shown. A `playbook_*` tool the model calls as a top-level tool gets a card headed by the tool name and its most telling argument, with the result drawn as fields, a Run table or the compiled text; the text the model receives is unchanged.
+
 ## Language
 
 The pane, its notices and component diagnostics, the coordinator's notices and tool errors, the launch-prompt footer a subagent reads and the Tern command are English or Chinese. Each process resolves its language when it uses UI text; string-only registration metadata (the Tern palette title) resolves when the plugin loads:
