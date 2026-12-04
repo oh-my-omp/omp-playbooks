@@ -131,6 +131,7 @@ async function session(answer: (frame: Frame) => Reply) {
 			handlers.set(event, handler);
 		},
 		registerCommand: () => {},
+		registerMessageRenderer: () => {},
 		sendMessage: () => {},
 		logger: { warn: () => {} },
 	} as unknown as ExtensionAPI;

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Playbook notices (`playbook-event`) now appear in the transcript as an entry listing the document, the event, the Run and the blocks it concerns, in the omomp language, instead of the raw notice text and event JSON; the message the model receives is unchanged.
+- The eight `playbook_*` tools, when called as top-level tools, draw a card whose head is the tool name and its most telling argument and whose body is drawn from the result: fields, a Run table, fetched targets, or the compiled prompt when expanded; refusals show the error code and reason. Tool results are unchanged.
+- The document service's imports of host internals (`ui/theme/service`, `ui/transcript/figures/svg`) live in one module with a load test, so a host that renames or moves them fails this repository's CI.
+- `tern-plugin/window.luau`'s language resolution is tested against the omomp language test vectors by running the script itself.
+
 ## [0.2.1] - 2026-12-02
 
 ### Fixed

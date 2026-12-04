@@ -1,10 +1,9 @@
 import { z } from "@oh-my-pi/omptype/zod";
 import type { AgentToolResult, ToolRenderResultOptions } from "@oh-my-pi/pi-coding-agent";
-import { type JSX, type JSXNode, jsx, nativeRendering } from "@oh-my-pi/pi-tui";
-import { replaceTabs } from "@oh-my-pi/pi-tui/text/width";
-import { sanitizeText } from "@oh-my-pi/pi-utils";
+import { type JSXNode, nativeRendering } from "@oh-my-pi/pi-tui";
 import { language, tr } from "../../omomp-shared/i18n";
 import type { Reply } from "./client";
+import { clean, node, oneLine } from "./nodes";
 import type { toolParameters } from "./params";
 
 type Schemas = ReturnType<typeof toolParameters>;
@@ -375,18 +374,6 @@ export function toolLabel(name: ToolName): string {
 			return unreachable;
 		}
 	}
-}
-
-function node<K extends keyof JSX.IntrinsicElements>(kind: K, props: JSX.IntrinsicElements[K] & Parameters<typeof jsx>[1]): JSXNode {
-	return jsx(kind, props);
-}
-
-function clean(text: string): string {
-	return replaceTabs(sanitizeText(text));
-}
-
-function oneLine(text: string): string {
-	return clean(text).replace(/\s+/g, " ").trim();
 }
 
 function quoted(text: string): string {

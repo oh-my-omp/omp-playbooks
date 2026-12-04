@@ -1,10 +1,9 @@
 import type * as zod from "@oh-my-pi/omptype/zod";
 import type { MessageRenderer } from "@oh-my-pi/pi-coding-agent";
-import { type JSX, type JSXNode, jsx } from "@oh-my-pi/pi-tui";
-import { replaceTabs } from "@oh-my-pi/pi-tui/text/width";
-import { sanitizeText } from "@oh-my-pi/pi-utils";
+import type { JSX, JSXNode } from "@oh-my-pi/pi-tui";
 import { tr } from "../../omomp-shared/i18n";
 import type { EventPayload } from "../domain/protocol";
+import { clean, node } from "./nodes";
 
 export const PLAYBOOK_EVENT = "playbook-event";
 
@@ -75,14 +74,6 @@ function eventSchema(z: Zod): zod.ZodLikeSchema<EventView> {
 
 function detailsSchema(z: Zod): zod.ZodLikeSchema<{ readonly events: readonly EventView[] }> {
 	return z.object({ events: z.array(eventSchema(z)) });
-}
-
-function node<K extends keyof JSX.IntrinsicElements>(kind: K, props: JSX.IntrinsicElements[K] & Parameters<typeof jsx>[1]): JSXNode {
-	return jsx(kind, props);
-}
-
-function clean(text: string): string {
-	return replaceTabs(sanitizeText(text));
 }
 
 function eventLabel(event: EventView["event"]): string {
