@@ -10,10 +10,12 @@ import type {
 	ToolDefinition,
 	ToolRenderResultOptions,
 } from "@oh-my-pi/pi-coding-agent";
+import { bridgeValueFromToolResult } from "@oh-my-pi/pi-coding-agent/eval/js/tool-bridge";
 import { IpcServer } from "@oh-my-pi/pi-natives";
 import { resolveChildren, setNativeRenderingForTest, type UiNode } from "@oh-my-pi/pi-tui";
 import { readPluginManifest } from "../omomp-shared/tern-plugin";
 import { documentEndpoint, type Request } from "../src/domain/protocol";
+import { createPlaybook } from "../src/extension/eval-prelude";
 import extension from "../src/extension/index";
 import { ensureTernPlugin } from "../src/extension/tern-setup";
 
@@ -377,6 +379,29 @@ test("the pending call draws a spinner head row in the terminal and nothing in T
 	});
 	setNativeRenderingForTest(true);
 	expect(tool.renderCall?.({ run: "r1", snooze_seconds: 60 }, pending, THEME)).toBeUndefined();
+});
+
+test("eval helpers read a playbook tool result as the host eval bridge hands it over, details and all", async () => {
+	const s = await session((frame) => ({
+		ok: true,
+		result: frame.op === "launch" ? { launch: "l4", kind: "prompt", text: "Frozen prompt" } : null,
+	}));
+	const bridged = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
+		const result = await s.execute(name, args);
+		return bridgeValueFromToolResult(name, args, result);
+	};
+	expect(await bridged("playbook_launch", { blocks: ["b1"] })).toMatchObject({ text: expect.any(String), details: expect.any(Object) });
+	const started: string[] = [];
+	const playbook = createPlaybook({
+		doc: s.doc,
+		tool: { playbook_launch: (args) => bridged("playbook_launch", args) },
+		agent: async (prompt) => {
+			started.push(prompt);
+			return { id: "worker-4", cancel: async () => {}, wait: async () => "OK" };
+		},
+	});
+	const worker = await playbook.agent({ blocks: ["b1"] });
+	expect({ launch: worker.launch, id: worker.id, started }).toEqual({ launch: "l4", id: "worker-4", started: ["Frozen prompt"] });
 });
 
 test("a result without details (a session recorded before render hooks) keeps the generic card in Tern", async () => {

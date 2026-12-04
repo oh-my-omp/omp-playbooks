@@ -61,8 +61,15 @@ function stringAt(value: object, key: string): string {
 	return field;
 }
 
+function replyText(value: unknown): unknown {
+	return typeof value === "object" && value !== null && "details" in value && "text" in value && typeof value.text === "string"
+		? value.text
+		: value;
+}
+
 function decode(value: unknown): unknown {
-	const parsed: unknown = typeof value === "string" ? JSON.parse(value) : value;
+	const reply = replyText(value);
+	const parsed: unknown = typeof reply === "string" ? JSON.parse(reply) : reply;
 	if (typeof parsed === "object" && parsed !== null && "error" in parsed) {
 		const error: unknown = parsed.error;
 		const code = typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : "Error";
