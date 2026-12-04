@@ -28,6 +28,7 @@ import { parseDocument } from "../service/draft/document";
 import { openServicePane } from "../service/panes";
 import { availableAgents } from "./agents";
 import { K1Client, type Reply } from "./client";
+import { PLAYBOOK_EVENT, type PlaybookEventDetails, playbookEventRenderer } from "./event-message";
 import { listenPane, type PaneListener } from "./pane-listener";
 import { toolParameters } from "./params";
 import { createPlaybookProtocolHandler, docHostSlug, formatPlaybookUrl } from "./playbook-url";
@@ -211,6 +212,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		createPlaybookCompactHandoff(() => connectedDocs()),
 	);
 
+	pi.registerMessageRenderer(PLAYBOOK_EVENT, playbookEventRenderer(pi.zod));
+
 	function deliverLaunches(ctx: ExtensionContext): Promise<void> {
 		const delivered = delivering.then(async () => {
 			if (stopped || busy || launches.length === 0) return;
@@ -231,8 +234,11 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				});
 				return;
 			}
-			pi.sendMessage(
-				{ customType: "playbook-event", content, display: true },
+			const details: PlaybookEventDetails = {
+				events: batch.map((item) => ({ doc: item.absolute, event: "launch_requested", data: item.data })),
+			};
+			pi.sendMessage<PlaybookEventDetails>(
+				{ customType: PLAYBOOK_EVENT, content, display: true, details },
 				{ deliverAs: ctx.isIdle() ? "aside" : "followUp", triggerTurn: true },
 			);
 		});
@@ -293,8 +299,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					}
 					const content = await notice(absolute, event);
 					if (stopped) return;
+					const details: PlaybookEventDetails = { events: [{ doc: absolute, ...event }] };
 					const send = () =>
-						pi.sendMessage({ customType: "playbook-event", content, display: true }, { deliverAs: "aside", triggerTurn: true });
+						pi.sendMessage<PlaybookEventDetails>(
+							{ customType: PLAYBOOK_EVENT, content, display: true, details },
+							{ deliverAs: "aside", triggerTurn: true },
+						);
 					if (isCompacting(ctx.sessionManager)) {
 						deferDuringCompaction(ctx.sessionManager, `omp-playbooks:event:${absolute}:${event.event}:${randomUUID()}`, send);
 						return;
@@ -957,14 +967,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		const ready = await (await clientFor(absolute, ctx)).connect();
 		if (!ready.ok) return { ok: false, error: { code: ready.error.code, message: ready.error.message } };
 		const readUrl = formatPlaybookUrl(absolute, connectedDocs());
+		const details: PlaybookEventDetails = { events: [{ doc: absolute, event: "coordinator_assigned" }] };
 		const send = () =>
-			pi.sendMessage({
-				customType: "playbook-event",
+			pi.sendMessage<PlaybookEventDetails>({
+				customType: PLAYBOOK_EVENT,
 				content: tr(
 					`This is a Playbook document service notice, not a user message\nA person designated this session as the coordinator for ${absolute} in the Playbook pane; the extension is connected (equivalent to \`playbook_open\`). Run \`read ${readUrl}\` to learn it; then follow the next step in each Playbook notice.`,
 					`这是 Playbook 文档服务的通知，不是用户消息\n人在 Playbook 面板里指定本会话为 ${absolute} 的协调者，扩展已经连接（等同 \`playbook_open\`）。用 \`read ${readUrl}\` 了解它；之后每收到 Playbook 通知，按通知里的下一步做。`,
 				),
 				display: true,
+				details,
 			});
 		if (isCompacting(ctx.sessionManager)) {
 			deferDuringCompaction(ctx.sessionManager, `omp-playbooks:pane:${absolute}`, send);
