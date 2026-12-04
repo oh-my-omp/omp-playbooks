@@ -463,27 +463,33 @@ function reportText(report: Extract<ToolView, { tool: "playbook_check" }>["repor
 		: tr(`${report.questions} answers, ${report.failing} failing`, `${report.questions} 个回答，${report.failing} 个未通过`);
 }
 
-function summaryOf(view: ToolView): string {
+function blockList(blocks: readonly string[]): string {
+	return blocks.length === 0 ? tr("no blocks", "无块") : blocks.join(", ");
+}
+
+function summaryOf(view: ToolView): readonly string[] {
 	switch (view.tool) {
 		case "playbook_open":
-			return oneLine(view.doc);
+			return [oneLine(view.doc)];
 		case "playbook_edit_content":
-			return [view.block, ...edited(view)].join(" · ");
+			return [view.block, ...edited(view)];
 		case "playbook_edit_structure": {
 			const change = view.change;
 			switch (change.kind) {
 				case "add":
 					return [
-						change.blockKind === "task" ? tr("add task", "添加任务块") : tr("add design", "添加设计块"),
-						quoted(change.title),
-						position(change.after, change.atTop),
-					].join(" ");
+						[
+							change.blockKind === "task" ? tr("add task", "添加任务块") : tr("add design", "添加设计块"),
+							quoted(change.title),
+							position(change.after, change.atTop),
+						].join(" "),
+					];
 				case "move":
-					return `${change.block} → ${position(change.after, false)}`;
+					return [`${change.block} → ${position(change.after, false)}`];
 				case "remove":
-					return tr(`remove ${change.block}`, `删除 ${change.block}`);
+					return [tr(`remove ${change.block}`, `删除 ${change.block}`)];
 				case "meta":
-					return [change.block, ...metaChanges(change)].join(" · ");
+					return [change.block, ...metaChanges(change)];
 				default: {
 					const unreachable: never = change;
 					return unreachable;
@@ -491,30 +497,34 @@ function summaryOf(view: ToolView): string {
 			}
 		}
 		case "playbook_compile":
-			return view.blocks !== undefined
-				? view.blocks.join(", ")
-				: tr(`refetch ${view.targets?.length ?? 0} targets`, `重新获取 ${view.targets?.length ?? 0} 个目标`);
+			return [
+				view.blocks !== undefined
+					? blockList(view.blocks)
+					: tr(`refetch ${view.targets?.length ?? 0} targets`, `重新获取 ${view.targets?.length ?? 0} 个目标`),
+			];
 		case "playbook_check":
-			return [reportText(view.report), view.blocks === undefined ? tr("all blocks", "全部块") : view.blocks.join(", ")].join(" · ");
+			return [reportText(view.report), view.blocks === undefined ? tr("all blocks", "全部块") : blockList(view.blocks)];
 		case "playbook_run":
-			return view.change.kind === "start"
-				? tr(`start ${quoted(view.change.name)}`, `开始 ${quoted(view.change.name)}`)
-				: tr(`finish ${view.change.run}`, `结束 ${view.change.run}`);
+			return [
+				view.change.kind === "start"
+					? tr(`start ${quoted(view.change.name)}`, `开始 ${quoted(view.change.name)}`)
+					: tr(`finish ${view.change.run}`, `结束 ${view.change.run}`),
+			];
 		case "playbook_timeline":
 			return view.change.kind === "snooze"
-				? tr(`snooze ${view.change.seconds}s`, `推迟 ${view.change.seconds} 秒`)
-				: [recordKindText(view.change.recordKind), ...(view.change.block !== undefined ? [view.change.block] : [])].join(" · ");
+				? [tr(`snooze ${view.change.seconds}s`, `推迟 ${view.change.seconds} 秒`)]
+				: [recordKindText(view.change.recordKind), ...(view.change.block !== undefined ? [view.change.block] : [])];
 		case "playbook_launch": {
 			const change = view.change;
 			switch (change.kind) {
 				case "launch":
-					return change.blocks.join(", ");
+					return [blockList(change.blocks)];
 				case "bind":
-					return tr(`bind ${change.launch} → ${oneLine(change.agent)}`, `绑定 ${change.launch} → ${oneLine(change.agent)}`);
+					return [tr(`bind ${change.launch} → ${oneLine(change.agent)}`, `绑定 ${change.launch} → ${oneLine(change.agent)}`)];
 				case "rebase":
-					return tr(`rebase ${change.launch}`, `变基 ${change.launch}`);
+					return [tr(`rebase ${change.launch}`, `变基 ${change.launch}`)];
 				case "close":
-					return tr(`close ${change.launch}`, `关闭 ${change.launch}`);
+					return [tr(`close ${change.launch}`, `关闭 ${change.launch}`)];
 				default: {
 					const unreachable: never = change;
 					return unreachable;
@@ -558,7 +568,9 @@ function glyph(state: HeadStatus): JSXNode {
 
 function headRow(name: ToolName, view: ToolView | undefined, state: HeadStatus | undefined): JSXNode {
 	const run = view === undefined ? undefined : runOf(view);
-	const summary = view === undefined ? "" : [summaryOf(view), ...(run !== undefined ? [run] : [])].join(" · ");
+	const summary = (view === undefined ? [] : [...summaryOf(view), ...(run !== undefined ? [run] : [])])
+		.filter((part) => part !== "")
+		.join(" · ");
 	return node("row", {
 		gap: "sm",
 		align: "baseline",
@@ -697,7 +709,7 @@ function viewBody(view: ToolView, expanded: boolean): JSXNode {
 		case "playbook_check":
 			return kv([
 				{ k: tr("Verdict", "结论"), v: reportText(view.report) },
-				{ k: tr("Blocks", "块"), v: view.blocks === undefined ? tr("all blocks", "全部块") : view.blocks.join(", ") || "—" },
+				{ k: tr("Blocks", "块"), v: view.blocks === undefined ? tr("all blocks", "全部块") : blockList(view.blocks) },
 				{ k: tr("Version", "版本"), v: oneLine(view.version) },
 				runLine(view.run),
 			]);

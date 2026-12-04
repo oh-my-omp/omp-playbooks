@@ -381,6 +381,16 @@ test("the pending call draws a spinner head row in the terminal and nothing in T
 	expect(tool.renderCall?.({ run: "r1", snooze_seconds: 60 }, pending, THEME)).toBeUndefined();
 });
 
+test("a check that inspected no blocks says so in the head and body instead of leaving an empty segment", async () => {
+	const s = await session(() => ({ ok: true, result: null }));
+	const tool = s.tool("playbook_check");
+	const result = await s.execute("playbook_check", { run: "r1", no_blocks: true, version: "v1", result: "judge_unavailable" });
+	expect(result.isError).toBe(false);
+	const terminal = nodes(tool.renderResult?.(result, COLLAPSED, THEME));
+	expect(headParts(terminal[0]).summary).toEqual({ spans: [{ t: "评审不可用 · 无块 · r1" }], tone: "muted" });
+	expect(kvItems(terminal.slice(1))).toContainEqual({ k: "块", v: "无块" });
+});
+
 test("eval helpers read a playbook tool result as the host eval bridge hands it over, details and all", async () => {
 	const s = await session((frame) => ({
 		ok: true,
