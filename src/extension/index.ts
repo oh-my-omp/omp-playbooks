@@ -32,6 +32,15 @@ import { listenPane, type PaneListener } from "./pane-listener";
 import { toolParameters } from "./params";
 import { createPlaybookProtocolHandler, docHostSlug, formatPlaybookUrl } from "./playbook-url";
 import { ensureTernPlugin, type TernPluginState } from "./tern-setup";
+import {
+	type PlaybookToolDetails,
+	renderToolCall,
+	renderToolResult,
+	type ToolView,
+	toolDetailsOf,
+	toolLabel,
+	toolViews,
+} from "./tool-render";
 import { playbookTopics } from "./topics";
 
 const ORCHESTRATION = /^\s*```(js|py)\s*\n([\s\S]*)\n```\s*$/;
@@ -403,19 +412,20 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 
 	const scoped = (value: RunId | undefined): { run?: RunId } => (value === undefined ? {} : { run: value });
 
-	const reply = (value: Reply): AgentToolResult => ({
+	const reply = (value: Reply, view: ToolView | undefined): AgentToolResult<PlaybookToolDetails> => ({
 		content: [
 			{
 				type: "text",
 				text: value.ok && value.raw !== undefined ? value.raw : JSON.stringify(value.ok ? (value.result ?? null) : { error: value.error }),
 			},
 		],
+		details: toolDetailsOf(view, value),
 		isError: !value.ok,
 	});
-	const failure = (thrown: unknown): AgentToolResult => {
+	const failure = (thrown: unknown): Reply => {
 		const message = thrown instanceof Error ? thrown.message : String(thrown);
 		const code = message.startsWith("Disconnected:") ? "Disconnected" : "NoService";
-		return reply({ id: "", ok: false, error: { code, message } });
+		return { id: "", ok: false, error: { code, message } };
 	};
 
 	type Tool<K extends keyof Tools> = {
@@ -429,7 +439,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	const tools = [
 		{
 			name: "playbook_open",
-			label: tr("Playbook: open", "Playbook: 打开"),
+			label: toolLabel("playbook_open"),
 			parameters: schemas.playbook_open.parameters,
 			toInternal: schemas.playbook_open.toInternal,
 			description:
@@ -438,7 +448,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		} satisfies Tool<"playbook_open">,
 		{
 			name: "playbook_edit_content",
-			label: tr("Playbook: edit content", "Playbook: 编辑内容"),
+			label: toolLabel("playbook_edit_content"),
 			parameters: schemas.playbook_edit_content.parameters,
 			toInternal: schemas.playbook_edit_content.toInternal,
 			description:
@@ -482,7 +492,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		} satisfies Tool<"playbook_edit_content">,
 		{
 			name: "playbook_edit_structure",
-			label: tr("Playbook: edit structure", "Playbook: 编辑结构"),
+			label: toolLabel("playbook_edit_structure"),
 			parameters: schemas.playbook_edit_structure.parameters,
 			toInternal: schemas.playbook_edit_structure.toInternal,
 			description:
@@ -589,7 +599,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		} satisfies Tool<"playbook_edit_structure">,
 		{
 			name: "playbook_compile",
-			label: tr("Playbook: compile", "Playbook: 编译"),
+			label: toolLabel("playbook_compile"),
 			parameters: schemas.playbook_compile.parameters,
 			toInternal: schemas.playbook_compile.toInternal,
 			description:
@@ -610,7 +620,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		} satisfies Tool<"playbook_compile">,
 		{
 			name: "playbook_check",
-			label: tr("Playbook: check", "Playbook: 检查"),
+			label: toolLabel("playbook_check"),
 			parameters: schemas.playbook_check.parameters,
 			toInternal: schemas.playbook_check.toInternal,
 			description:
@@ -631,7 +641,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		} satisfies Tool<"playbook_check">,
 		{
 			name: "playbook_run",
-			label: tr("Playbook: Run", "Playbook: 运行"),
+			label: toolLabel("playbook_run"),
 			parameters: schemas.playbook_run.parameters,
 			toInternal: schemas.playbook_run.toInternal,
 			description: "Start a new Run (fresh todo copy of Playbook) or finish an existing Run. List Runs via read playbook://.",
@@ -645,7 +655,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		} satisfies Tool<"playbook_run">,
 		{
 			name: "playbook_timeline",
-			label: tr("Playbook: timeline", "Playbook: 时间线"),
+			label: toolLabel("playbook_timeline"),
 			parameters: schemas.playbook_timeline.parameters,
 			toInternal: schemas.playbook_timeline.toInternal,
 			description:
@@ -670,7 +680,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		} satisfies Tool<"playbook_timeline">,
 		{
 			name: "playbook_launch",
-			label: tr("Playbook: Launch", "Playbook: 启动"),
+			label: toolLabel("playbook_launch"),
 			parameters: schemas.playbook_launch.parameters,
 			toInternal: schemas.playbook_launch.toInternal,
 			description:
@@ -716,6 +726,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		registerInternalScheme(InternalUrlRouter.instance(), "omp-playbooks", playbookUrlHandler);
 		for (const tool of entries) {
 			const ownTopics = topicDocs.filter((doc) => doc.tool === tool.name);
+			const parse = tool.parameters.parse as (value: unknown) => unknown;
+			const toInternal = tool.toInternal as (value: unknown) => unknown;
+			const view = toolViews[tool.name] as (value: unknown, result: unknown) => ToolView;
+			const callView = (args: unknown): ToolView | undefined => {
+				try {
+					return view(toInternal(parse(args)), undefined);
+				} catch {
+					return undefined;
+				}
+			};
 			const definition = {
 				name: tool.name,
 				label: tool.label,
@@ -723,27 +743,36 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				loadMode: "discoverable",
 				description: tool.description,
 				...(ownTopics.length > 0 ? { docTopics: toDocTopics(ownTopics) } : {}),
+				mergeCallAndResult: true,
 				async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-					const parse = tool.parameters.parse as (value: unknown) => unknown;
-					const toInternal = tool.toInternal as (value: unknown) => unknown;
 					let internal: unknown;
 					try {
 						internal = toInternal(parse(params));
 					} catch (thrown) {
-						return reply({
-							id: "",
-							ok: false,
-							error: { code: "BadValue", message: thrown instanceof Error ? thrown.message : String(thrown) },
-						});
+						return reply(
+							{
+								id: "",
+								ok: false,
+								error: { code: "BadValue", message: thrown instanceof Error ? thrown.message : String(thrown) },
+							},
+							undefined,
+						);
 					}
+					let answer: Reply;
 					try {
 						const run = tool.run as (value: unknown, context: ExtensionContext) => Promise<Reply>;
-						return reply(await run(internal, ctx));
+						answer = await run(internal, ctx);
 					} catch (thrown) {
-						return failure(thrown);
+						answer = failure(thrown);
 					}
+					return reply(answer, view(internal, answer.ok ? answer.result : undefined));
 				},
-			} satisfies ToolDefinition<typeof tool.parameters> & { docTopics?: () => Readonly<Record<string, string>> };
+				renderCall: (args, options) => renderToolCall(tool.name, callView(args), options),
+				renderResult: (result, options) => renderToolResult(tool.name, result, options),
+			} satisfies ToolDefinition<typeof tool.parameters, PlaybookToolDetails> & {
+				docTopics?: () => Readonly<Record<string, string>>;
+				mergeCallAndResult: boolean;
+			};
 			pi.registerTool(omompTool(definition));
 		}
 	}
