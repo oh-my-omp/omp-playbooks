@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-06
+
 ### Changed
 
 - Playbook notices (`playbook-event`) now appear in the transcript as an entry listing the document, the event, the Run and the blocks it concerns, in the omomp language, instead of the raw notice text and event JSON; the message the model receives is unchanged.
