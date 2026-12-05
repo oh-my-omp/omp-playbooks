@@ -102,6 +102,8 @@ bun src/service/main.ts /绝对路径/playbook.yaml
 
 `playbook_*` 工具以 `loadMode: "discoverable"` 注册，由 omp 挂载为 bash 工具命令：模型运行 `playbook_<name> --help` 查看完整说明和参数选项，用 `playbook_<name> --json '{…}'`（或选项标志）调用；eval 里用 `await tool.playbook_<name>({…})` 调用。扩展在主会话的 `session_start` 里、omp 建好会话之后才注册它们，omp 随下一条 prompt 以隐藏的挂载通知挂上这些命令，而不是写进系统提示词或工具列表。因此加入这些工具不会改变 provider 缓存的提示词前缀；subagent 会话从不注册它们，也就不带任何一个。
 
+对话记录里，Playbook 通知显示为一条条目，列出文档、事件、Run 和涉及的块，不显示给模型的操作说明。模型以顶层工具调用 `playbook_*` 时，卡头是工具名和最能说明这次调用的参数，结果画成字段、Run 表格或编译出的文本；模型收到的文字不变。
+
 ## 语言
 
 面板及其提示和组件诊断、协调者收到的通知和工具错误、subagent 读到的启动 prompt 尾注、Tern 命令，都可以是英文或中文。每个进程在使用界面文字时解析语言；只接受字符串的注册元数据（Tern 命令面板标题）在插件加载时解析：
