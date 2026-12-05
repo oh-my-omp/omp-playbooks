@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Updated the shared copy of `compact-handoff.ts` to oh-my-omp/shared@36a78f2.
 - Playbook notices (`playbook-event`) now appear in the transcript as an entry listing the document, the event, the Run and the blocks it concerns, in the omomp language, instead of the raw notice text and event JSON; the message the model receives is unchanged.
 - The eight `playbook_*` tools, when called as top-level tools, draw a card whose head is the tool name and its most telling argument and whose body is drawn from the result: fields, a Run table, fetched targets, or the compiled prompt when expanded; refusals show the error code and reason. The text the model receives is unchanged.
 - Because the tool results now carry `details`, an eval cell's `await tool.playbook_<name>({…})` receives omp's `{ text, details }` value instead of the bare text; `text` is the same JSON as before. The `playbook.*` eval helpers read either form.
