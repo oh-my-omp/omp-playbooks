@@ -10,6 +10,7 @@ import type {
 	ExtensionAPI,
 	ExtensionCommandContext,
 	ExtensionContext,
+	MessageRenderer,
 	SessionEntry,
 	SessionMessageEntry,
 	ToolCallEventResult,
@@ -18,12 +19,13 @@ import type {
 import { InternalUrlRouter, parseInternalUrl } from "@oh-my-pi/pi-coding-agent/internal-urls";
 import { defaultFormData, type HtmlFormData } from "@oh-my-pi/pi-coding-agent/tools/html-form/data";
 import { parseHtmlForm, spansText } from "@oh-my-pi/pi-coding-agent/tools/html-form/parse";
-import { type IpcConnection, IpcServer } from "@oh-my-pi/pi-natives";
+import { IpcConnection, IpcServer } from "@oh-my-pi/pi-natives";
+import { resolveChildren, type UiKind, type UiNode } from "@oh-my-pi/pi-tui";
 import { language } from "../omomp-shared/i18n";
 import { listToolTopics, resolveToolTopic } from "../omomp-shared/internal-url";
 import { readPluginManifest } from "../omomp-shared/tern-plugin";
 import { parseRunId } from "../src/domain/model";
-import { documentEndpoint, type EventPayload, type Request, type ServerFrame } from "../src/domain/protocol";
+import { documentEndpoint, type EventPayload, paneEndpoint, type Request, type ServerFrame } from "../src/domain/protocol";
 import type { ToolDescription } from "../src/extension/agents";
 import { K1Client } from "../src/extension/client";
 import extension from "../src/extension/index";
@@ -239,7 +241,8 @@ async function harness(kind: "main" | "sub" = "main", builtins: readonly ToolDes
 	const tools = new Map<string, Tool>();
 	const handlers = new Map<string, Handler>();
 	const commands = new Map<string, { handler(args: string, ctx: ExtensionCommandContext): Promise<void> }>();
-	const messages: { message: { customType: string; content: string; display: boolean }; options: unknown }[] = [];
+	const messages: { message: { customType: string; content: string; display: boolean; details?: unknown }; options: unknown }[] = [];
+	const renderers = new Map<string, MessageRenderer>();
 	const notices: { message: string; type: string }[] = [];
 	const menus: { title: string; options: string[] }[] = [];
 	const choices: (string | null | undefined)[] = [];
@@ -298,7 +301,10 @@ async function harness(kind: "main" | "sub" = "main", builtins: readonly ToolDes
 		registerCommand: (name: string, value: { handler(args: string, ctx: ExtensionCommandContext): Promise<void> }) => {
 			commands.set(name, value);
 		},
-		sendMessage: (message: { customType: string; content: string; display: boolean }, options: unknown) => {
+		registerMessageRenderer: (customType: string, renderer: MessageRenderer) => {
+			renderers.set(customType, renderer);
+		},
+		sendMessage: (message: { customType: string; content: string; display: boolean; details?: unknown }, options: unknown) => {
 			messages.push({ message, options });
 			sent.resolve();
 			for (const resolve of waiting.splice(0)) resolve();
@@ -324,6 +330,7 @@ async function harness(kind: "main" | "sub" = "main", builtins: readonly ToolDes
 	return {
 		ctx,
 		messages,
+		renderers,
 		notices,
 		menus,
 		choices,
@@ -1426,6 +1433,154 @@ for (const [agents, listed] of [
 		}
 	});
 }
+
+type SentEvent = { readonly customType: string; readonly content: string; readonly display: boolean; readonly details?: unknown };
+
+function nodesIn(value: unknown): UiNode[] {
+	return resolveChildren(value)().flatMap((node) => [node, ...nodesIn(node.children())]);
+}
+
+function ofKind<K extends UiKind>(value: unknown, kind: K): UiNode<K>[] {
+	return nodesIn(value).filter((node): node is UiNode<K> => node.kind === kind);
+}
+
+function renderEvent(h: Awaited<ReturnType<typeof harness>>, message: SentEvent): unknown {
+	const renderer = h.renderers.get("playbook-event");
+	if (renderer === undefined) throw new Error("playbook-event has no renderer");
+	return renderer({ role: "custom", ...message, details: message.details, timestamp: 0 }, { expanded: false }, undefined as never);
+}
+
+function kvOf(section: UiNode<"section">): readonly { k: unknown; v: unknown }[] {
+	const [kv] = ofKind(section.children(), "kv");
+	if (kv === undefined) throw new Error("section holds no kv");
+	return kv.props().items;
+}
+
+test("a playbook-event carries the event as details and renders section + kv, never the event JSON or next steps", async () => {
+	const s = await service();
+	const h = await harness();
+	await h.execute("playbook_open", { doc: s.doc });
+	const doc = await realpath(s.doc);
+	const event = { event: "status_changed", data: { run: "r1", block: "b1", status: "done" } } as EventPayload;
+	const delivered = h.nextMessage();
+	s.push(event);
+	await delivered;
+	const message = h.messages[0]!.message;
+	expect(message.details).toEqual({ events: [{ doc, ...event }] });
+	expect(message.content.split("\n")).toHaveLength(3);
+	expect(JSON.parse(message.content.split("\n")[2]!)).toEqual({ doc, ...event });
+	expect(h.messages[0]!.options).toEqual({ deliverAs: "aside", triggerTurn: true });
+
+	const rendered = renderEvent(h, message);
+	const sections = ofKind(rendered, "section");
+	expect(sections).toHaveLength(1);
+	expect(sections[0]!.props().head).toEqual([{ t: "Playbook", s: "strong" }, { t: " · 状态被修改" }]);
+	expect(kvOf(sections[0]!)).toEqual([
+		{ k: "文档", v: [{ t: doc, s: "path" }] },
+		{ k: "事件", v: "状态被修改" },
+		{ k: "Run", v: [{ t: "r1", s: "code" }] },
+		{ k: "块", v: [{ t: "b1", s: "code" }] },
+		{ k: "状态", v: "done" },
+	]);
+	expect(ofKind(rendered, "text").length + ofKind(rendered, "md").length).toBe(0);
+});
+
+test("a batch of launch requests renders one section per request, and labels follow the language at render time", async () => {
+	const s = await service();
+	const h = await harness();
+	await h.execute("playbook_open", { doc: s.doc });
+	const doc = await realpath(s.doc);
+	s.handler = (frame, connection) =>
+		respond(
+			connection,
+			frame,
+			frame.op === "runs" ? { runs: [summary] } : { title: "Book", blocks: [block, { ...block, id: "b2", body: "Second" }] },
+		);
+	await h.event("agent_start");
+	s.push({ event: "launch_requested", data: { blocks: ["b1"] } } as EventPayload);
+	s.push({ event: "launch_requested", data: { run: "r1", blocks: ["b2", "b1"] } } as EventPayload);
+	await InternalUrlRouter.instance().resolve("playbook://");
+	await h.event("agent_end", { messages: [] });
+	const message = h.messages[0]!.message;
+	expect(message.details).toEqual({
+		events: [
+			{ doc, event: "launch_requested", data: { blocks: ["b1"] } },
+			{ doc, event: "launch_requested", data: { run: "r1", blocks: ["b2", "b1"] } },
+		],
+	});
+	const zh = ofKind(renderEvent(h, message), "section");
+	expect(zh.map((section) => kvOf(section).map((row) => row.k))).toEqual([
+		["文档", "事件", "块"],
+		["文档", "事件", "Run", "块"],
+	]);
+	expect(kvOf(zh[1]!)[3]).toEqual({ k: "块", v: [{ t: "b2、b1", s: "code" }] });
+	const previous = process.env.OMOMP_LANG;
+	process.env.OMOMP_LANG = "en";
+	cleanup.push(() => {
+		if (previous === undefined) delete process.env.OMOMP_LANG;
+		else process.env.OMOMP_LANG = previous;
+	});
+	const en = ofKind(renderEvent(h, message), "section");
+	expect(en[1]!.props().head).toEqual([{ t: "Playbook", s: "strong" }, { t: " · Launch requested" }]);
+	expect(kvOf(en[1]!)).toEqual([
+		{ k: "Document", v: [{ t: doc, s: "path" }] },
+		{ k: "Event", v: "Launch requested" },
+		{ k: "Run", v: [{ t: "r1", s: "code" }] },
+		{ k: "Blocks", v: [{ t: "b2, b1", s: "code" }] },
+	]);
+});
+
+test("choosing this session as coordinator from the pane sends a playbook-event rendered as the assignment", async () => {
+	const s = await service();
+	const h = await harness();
+	await h.event("session_start");
+	const doc = await realpath(s.doc);
+	const conn = await IpcConnection.connect(paneEndpoint(pane), { framing: "lines" });
+	cleanup.push(() => conn.destroy());
+	const reply = Promise.withResolvers<unknown>();
+	conn.start(
+		(line) => reply.resolve(JSON.parse(line)),
+		() => {},
+	);
+	const delivered = h.nextMessage();
+	conn.send(JSON.stringify({ op: "attach", doc: s.doc }));
+	expect(await reply.promise).toMatchObject({ ok: true });
+	await delivered;
+	const message = h.messages[0]!.message;
+	expect(message.content.split("\n")[0]).toBe("这是 Playbook 文档服务的通知，不是用户消息");
+	expect(message.details).toEqual({ events: [{ doc, event: "coordinator_assigned" }] });
+	const sections = ofKind(renderEvent(h, message), "section");
+	expect(sections).toHaveLength(1);
+	expect(kvOf(sections[0]!)).toEqual([
+		{ k: "文档", v: [{ t: doc, s: "path" }] },
+		{ k: "事件", v: "被指定为协调者" },
+	]);
+});
+
+test("a playbook-event without parseable details keeps the host's default card", async () => {
+	const h = await harness();
+	expect(renderEvent(h, { customType: "playbook-event", content: "old notice", display: true })).toBeUndefined();
+	expect(
+		renderEvent(h, {
+			customType: "playbook-event",
+			content: "old notice",
+			display: true,
+			details: { events: [{ event: "launch_requested" }] },
+		}),
+	).toBeUndefined();
+});
+
+test("external text in a playbook-event is sanitized before it enters a node", async () => {
+	const h = await harness();
+	const rendered = renderEvent(h, {
+		customType: "playbook-event",
+		content: "notice",
+		display: true,
+		details: { events: [{ doc: "/tmp/a\tb\u001b[31m.yaml", event: "status_changed", data: { block: "b1", status: "done" } }] },
+	});
+	const [section] = ofKind(rendered, "section");
+	expect(kvOf(section!)[0]!.v).toEqual([{ t: "/tmp/a   b.yaml", s: "path" }]);
+});
 
 test("launch requests made during a turn wait for its end and arrive as one notice", async () => {
 	const s = await service();

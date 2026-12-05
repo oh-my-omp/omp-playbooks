@@ -2,8 +2,6 @@ import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { initTheme, setTheme } from "@oh-my-pi/pi-coding-agent/ui/theme/service";
-import { figurePalette, prepareSvg } from "@oh-my-pi/pi-coding-agent/ui/transcript/figures/svg";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { tr } from "../../omomp-shared/i18n";
 import { type Block, type BlockId, type DocRef, type HumanField, outlinedText } from "../domain/model";
@@ -14,6 +12,7 @@ import type { ChangeView, EditHost, FileRead, ListItem, Span } from "./draft/con
 import { imageMime } from "./draft/image";
 import { outlineProblems } from "./draft/outline";
 import { parseSlots, qualifiedName, type SlotDecl, type SlotTable, setSlotValue, slotTable } from "./draft/slot";
+import { figurePalette, initTheme, prepareSvg, setTheme } from "./host-internals";
 import type { FrameOp, TspEvent, TspInput, TspNode, TspSession } from "./tsp-types";
 
 type DraftField = "body" | "requirement" | "design";

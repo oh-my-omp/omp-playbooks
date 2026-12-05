@@ -124,6 +124,7 @@ async function extensionHarness() {
 			handlers.set(event, list);
 		},
 		registerCommand: () => {},
+		registerMessageRenderer: () => {},
 		sendMessage: (message: { customType: string; content: string; display: boolean }, options: unknown) => {
 			messages.push({ message, options });
 			for (const resolve of waiters.splice(0)) resolve();
