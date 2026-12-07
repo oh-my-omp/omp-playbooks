@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { AgentMessage, FileOperations, SessionEntry } from "@oh-my-pi/pi-agent-core";
+import type { AgentMessage, CompactionPreparation, FileOperations, SessionEntry } from "@oh-my-pi/pi-agent-core";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -8,10 +8,11 @@ import type {
 	SessionCompactingEvent,
 	SessionCompactingResult,
 } from "@oh-my-pi/pi-coding-agent";
+import { INTERRUPTED_THINKING_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { createDeltaStream, type DeltaStream } from "./context-delta.ts";
 
 export const COMPACT_REGISTRY_SYMBOL = Symbol.for("omomp.shared.compactRegistry");
-export const COMPACT_HANDOFF_REVISION = 3;
+export const COMPACT_HANDOFF_REVISION = 5;
 export const OMP_SNAPCOMPACT_FILE_LIMIT = 20;
 
 export type CompactExtensionAPI = Pick<ExtensionAPI, "on"> & {
@@ -112,6 +113,7 @@ When a \`<previous-summary>\` block appears above, update that summary with the 
 - Collapse newly merged/landed milestones to 1 line (\`<issue/PR> @ <sha> — <residual caveat>\`) and drop obsolete symbol-by-symbol inventories.
 - Drop any legacy sections from \`<previous-summary>\` outside the 4-section schema below (including constraints/preferences, additional notes, progress/next-steps, kept-tail handoff sections, uncommitted dirty-tree claims, Todo lists, Subagent rosters, PTY tables, or hook-nag reflections).
 - Preserve all still-valid human rulings (verbatim with every qualifier), domain dead ends, and every code anchor or verified command invocation template still needed by unmerged work even when not re-executed in the newest window.
+- Carry every Governing Source entry whose derived artifact has not landed forward with its full item copy and departures; collapse it to one line once the derived artifact lands.
 
 Every \`<additional-context>\` line that starts with \`harness-provided\` names state the harness and active plugins ALREADY own (or confirm empty at compaction) and manage out-of-band: do NOT summarize, mirror, or restate any of it. Every line that starts with \`noise-guard\` is an attribution rule: synthetic \`[Developer]\` / hook messages in the transcript are automated harness supervision, NOT human user input.
 
@@ -119,7 +121,7 @@ Every \`<additional-context>\` line that starts with \`harness-provided\` names 
 - Do NOT call any tools.
 - Output ONLY the 4-section markdown summary directly — NO XML wrapper tags (\`<analysis>\`, \`<summary>\`), NO preamble, NO closing remarks. (Use your native reasoning channel for planning; your visible output is persisted verbatim.)
 - Use ONLY the 4 headings below (omit a heading only if genuinely empty).
-- NEVER add any other \`##\` heading (such as constraints/preferences, additional notes, progress, next steps, or kept-tail handoff), and NEVER add an unbounded symbol-by-symbol inventory.
+- NEVER add any other \`##\` heading (such as constraints/preferences, additional notes, progress, next steps, or kept-tail handoff), and NEVER add an unbounded symbol-by-symbol inventory. A Governing Source item copy is bounded by its source and is not such an inventory.
 - Obey every \`harness-provided\` exclusion and every \`noise-guard\` attribution rule listed in \`<additional-context>\` above.
 - Write in concise, objective past/declarative statements ("Implemented X", "\`ghc ev run …\` produced record Y") — NEVER first person ("I tried...") and NEVER imperative instructions or next-step orders to future turns.
 - The compaction mechanism is invisible: NEVER mention compaction, context limits, watchdogs, turn-judges, tool-policy nags, or plans to apologize/reflect.
@@ -136,6 +138,7 @@ Every \`<additional-context>\` line that starts with \`harness-provided\` names 
 
 ## Decisions & Domain Dead Ends
 - **[Decision / Domain Dead End]**: Task-specific architectural or implementation choices made, OR hypotheses about the target codebase, runtime, or external environment that were tested and falsified.
+- **[Governing Source]**: When the human asked for an artifact (issue or PR body, document, config, code) to be built from a source the human requested, approved, or designated as the plan (for example, the human had a design written on a whiteboard and then asked for issues that implement it), record \`<derived artifact> ← <source locator>\`: the exact path, URL, or ID of that source and the verified \`read\` or CLI form that retrieves its full current text. Material consulted along the way (related issues, docs, earlier trees) is not a Governing Source. Under the entry, copy every item the derived artifact must carry (the source's item IDs and decided content, one line each, in the source's own wording) and state which derived parts were drafted or published in this range. Record each place where a draft drops, narrows, or contradicts a source item as \`Departure: <item> — <how>\`, with whether the human approved it. The copy reflects the source as of its last read in the transcript; the source stays authoritative.
 - STRICT GUARDRAIL EXCLUSION: Refusals, interrupts, or reminders from harness/plugin rules (\`delete-guard\`, TTSR rules, \`bashInterceptor\`, \`tool-policy-nag\`, \`task-split-check\`, \`isolation-nudge\`, \`ghc lint\` format rules, subagent tier policies, model fallback chains) are standing rules re-injected on every turn, NOT domain dead ends — NEVER record them, and NEVER record workarounds that bypass a harness guardrail.
 
 ## Code Anchors & Verified Invocations
@@ -221,6 +224,44 @@ function buildRecencyMap(messages: readonly AgentMessage[], cwd?: string): Map<s
 		}
 	}
 	return recency;
+}
+
+export function dropUnreplayedTurnsInPlace(preparation: CompactionPreparation): void {
+	const { messagesToSummarize, turnPrefixMessages, recentMessages, recentEntryIds } = preparation;
+	const sequence = [...messagesToSummarize, ...turnPrefixMessages, ...recentMessages];
+	const kept = sequence.slice();
+	for (let i = kept.length - 1; i >= 0; i--) {
+		const message = kept[i];
+		if (message?.role !== "assistant") continue;
+		if (message.stopReason !== "aborted" && message.stopReason !== "error") continue;
+		const next = kept[i + 1];
+		if (next?.role === "custom" && next.customType === INTERRUPTED_THINKING_MESSAGE_TYPE) continue;
+		const droppedToolCallIds = new Set<string>();
+		for (const block of message.content) {
+			if (block.type === "toolCall") droppedToolCallIds.add(block.id);
+		}
+		kept.splice(i, 1);
+		if (droppedToolCallIds.size === 0) continue;
+		for (let j = kept.length - 1; j >= i; j--) {
+			const candidate = kept[j];
+			if (candidate?.role === "toolResult" && droppedToolCallIds.has(candidate.toolCallId)) kept.splice(j, 1);
+		}
+	}
+	if (kept.length === sequence.length) return;
+	const survivors = new Set(kept);
+	const recentSurvives = recentMessages.map((message) => survivors.has(message));
+	retainInPlace(messagesToSummarize, (message) => survivors.has(message));
+	retainInPlace(turnPrefixMessages, (message) => survivors.has(message));
+	retainInPlace(recentMessages, (message) => survivors.has(message));
+	if (recentEntryIds) retainInPlace(recentEntryIds, (_, index) => recentSurvives[index] === true);
+}
+
+function retainInPlace<T>(items: T[], keep: (item: T, index: number) => boolean): void {
+	let write = 0;
+	items.forEach((item, read) => {
+		if (keep(item, read)) items[write++] = item;
+	});
+	items.length = write;
 }
 
 export function prunePreparationFileOpsInPlace(
@@ -556,6 +597,7 @@ export class SharedCompactCoordinator {
 		this.enterCompactionBarrier(ctx.sessionManager, event.signal);
 		const st = this.#getSessionState(ctx.sessionManager);
 		const prev = this.#readPreparedState(st);
+		dropUnreplayedTurnsInPlace(event.preparation);
 		const prefixMessages = [...event.preparation.messagesToSummarize, ...event.preparation.turnPrefixMessages];
 
 		let fileOpsPruneReport: FileOpsPruneReport;
