@@ -23,13 +23,11 @@ import { IpcConnection, IpcServer } from "@oh-my-pi/pi-natives";
 import { resolveChildren, type UiKind, type UiNode } from "@oh-my-pi/pi-tui";
 import { language } from "../omomp-shared/i18n";
 import { listToolTopics, resolveToolTopic } from "../omomp-shared/internal-url";
-import { readPluginManifest } from "../omomp-shared/tern-plugin";
 import { parseRunId } from "../src/domain/model";
 import { documentEndpoint, type EventPayload, paneEndpoint, type Request, type ServerFrame } from "../src/domain/protocol";
 import type { ToolDescription } from "../src/extension/agents";
 import { K1Client } from "../src/extension/client";
 import extension from "../src/extension/index";
-import { ensureTernPlugin } from "../src/extension/tern-setup";
 import { playbookTopics } from "../src/extension/topics";
 
 const LEGACY_SCHEME = `${"xd"}://`;
@@ -68,31 +66,6 @@ beforeAll(async () => {
 	ternConfig = await mkdtemp("/tmp/pb-ext-tern-");
 	process.env.TERN_CONFIG_DIR = ternConfig;
 	process.env.TERN_DAEMON_SOCKET = `${ternConfig}/daemon.sock`;
-	const plugins = `${ternConfig}/plugins`;
-	const manifest = await readPluginManifest(resolve(import.meta.dir, "../tern-plugin"), "omp-playbooks");
-	if (!manifest.ok) throw new Error(`tern-plugin manifest: ${JSON.stringify(manifest.error)}`);
-	const version = manifest.value.version;
-	const bin = `${ternConfig}/bin`;
-	await Bun.write(
-		`${bin}/tern`,
-		`#!/bin/sh
-case "$2" in
-	dir) printf '{\\n  "dir": "${plugins}"\\n}\\n' ;;
-	link) mkdir -p '${plugins}'; printf '%s' "$3" > '${plugins}/omp-playbooks.path'; printf '{}\\n' ;;
-	list) printf '{"plugins":[{"id":"omp-playbooks","version":"${version}","css":"","status":"ready"}]}\\n' ;;
-	reload) printf '{}\\n' ;;
-esac
-`,
-	);
-	await chmod(`${bin}/tern`, 0o755);
-	const path = process.env.PATH;
-	process.env.PATH = `${bin}:${path ?? ""}`;
-	try {
-		await ensureTernPlugin();
-	} finally {
-		if (path === undefined) delete process.env.PATH;
-		else process.env.PATH = path;
-	}
 });
 afterAll(() => rm(ternConfig, { recursive: true, force: true }));
 let pane: string;

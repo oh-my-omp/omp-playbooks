@@ -5,6 +5,7 @@
 ### Changed
 
 - Updated the shared copy of `context-delta.ts` to oh-my-omp/shared@488ca92.
+- This repository's `omomp-check` now runs oh-my-omp/shared's `deps.ts gate` after the tests, which checks every `@oh-my-pi/*` import against the installed omp host and the `plugin-single` gates (the `src/extension/index.ts` default-export factory, at least one test file, `// SAFETY:` on production chained casts). Its daily run keeps one tracking issue in this repository: opened when the check fails, updated when the failure changes, closed once it passes again; pushes and pull requests never touch issues.
 
 ## [0.2.4] - 2026-12-08
 
