@@ -15,7 +15,9 @@
 		"changelog": "CHANGELOG.md"
 	},
 	"scripts": {
-		"check": "biome check . && tsc --noEmit",
+		"typecheck": "tsc --noEmit",
+		"lint": "biome check .",
+		"check": "bun run lint && bun run typecheck",
 		"format": "biome check --write .",
 		"test": "bun test"
 	},
@@ -32,6 +34,7 @@
 	"devDependencies": {
 		"@biomejs/biome": "latest",
 		"@oh-my-pi/omptype": "latest",
+		"@oh-my-pi/pi-agent-core": "latest",
 		"@oh-my-pi/pi-ai": "latest",
 		"@types/bun": "latest",
 		"luau-web": "latest",
