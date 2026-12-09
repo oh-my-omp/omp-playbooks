@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, watch } from "node:fs";
 import { chmod, mkdtemp, realpath, rm } from "node:fs/promises";
@@ -29,6 +29,7 @@ import type { ToolDescription } from "../src/extension/agents";
 import { K1Client } from "../src/extension/client";
 import extension from "../src/extension/index";
 import { playbookTopics } from "../src/extension/topics";
+import { isolateTern } from "./fake-tern";
 
 const LEGACY_SCHEME = `${"xd"}://`;
 const LEGACY_TOOL_SCHEME = `${"tool"}://`;
@@ -61,13 +62,7 @@ const designBlock = {
 type Frame = Request & { readonly id: string };
 type Cleanup = () => void | Promise<void>;
 const cleanup: Cleanup[] = [];
-let ternConfig: string;
-beforeAll(async () => {
-	ternConfig = await mkdtemp("/tmp/pb-ext-tern-");
-	process.env.TERN_CONFIG_DIR = ternConfig;
-	process.env.TERN_DAEMON_SOCKET = `${ternConfig}/daemon.sock`;
-});
-afterAll(() => rm(ternConfig, { recursive: true, force: true }));
+isolateTern();
 let pane: string;
 beforeEach(() => {
 	const original = { PATH: process.env.PATH, TERN_PANE: process.env.TERN_PANE };
