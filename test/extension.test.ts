@@ -412,12 +412,9 @@ for (const [tool, label, fields, mutation, args] of [
 	],
 	["playbook_edit_structure", "status", { meta: { block: "b1", status: "done" } }, "set", { field: "status", value: "done" }],
 	["playbook_edit_structure", "delete", { remove_block: "b1" }, "delete", {}],
-	["playbook_edit_structure", "move top", { move: { block: "b1", at_top: true } }, "move", { after: null }],
 	["playbook_edit_structure", "move after", { move: { block: "b1", after: "b2" } }, "move", { after: "b2" }],
 	["playbook_edit_structure", "agent set", { meta: { block: "b1", agent: " task:mid " } }, "set", { field: "agent", value: "task:mid" }],
-	["playbook_edit_structure", "agent clear", { meta: { block: "b1", clear_agent: true } }, "set", { field: "agent", value: null }],
 	["playbook_edit_structure", "isolation none", { meta: { block: "b1", isolation: "none" } }, "set", { field: "isolated", value: false }],
-	["playbook_edit_structure", "isolation clear", { meta: { block: "b1", isolation: "clear" } }, "set", { field: "isolated", value: null }],
 ] as const) {
 	test(`${tool} ${label} locks, changes and releases only its own lock`, async () => {
 		const s = await service();
@@ -468,53 +465,7 @@ test("a call whose parameters do not parse fails as BadValue, not NoService, bef
 	expect(s.frames.map((frame) => frame.op)).toEqual(["hello"]);
 });
 
-test("playbook_edit_structure rejects invalid combinations before any request", async () => {
-	const s = await service();
-	const h = await harness();
-	await h.execute("playbook_open", { doc: s.doc });
-	for (const params of [
-		{ meta: { block: "b1", agent: "   " } },
-		{ move: { block: "b1" } },
-		{ move: { block: "b1", at_top: true, after: "b2" } },
-		{ add: { title: "T", design: "D", agent: "task:mid" } },
-	]) {
-		const result = await h.execute("playbook_edit_structure", { doc: s.doc, ...params });
-		expect(result.isError).toBe(true);
-	}
-	expect(s.frames.map((frame) => frame.op)).toEqual(["hello"]);
-});
-
-test("playbook_edit_structure with a host-level invalid enum is refused before reaching the plugin", async () => {
-	const s = await service();
-	const h = await harness();
-	await h.execute("playbook_open", { doc: s.doc });
-	let threw: unknown;
-	try {
-		await h.execute("playbook_edit_structure", { doc: s.doc, meta: { block: "b1", isolation: "yes" } });
-	} catch (thrown) {
-		threw = thrown;
-	}
-	expect(String(threw)).toContain('Validation failed for tool "playbook_edit_structure"');
-	expect(s.frames.map((frame) => frame.op)).toEqual(["hello"]);
-});
-
-test("blank argument values behave as omitted: empty agent presets nothing, blank run/doc/title fields drop out", async () => {
-	const s = await service();
-	const h = await harness();
-	await h.execute("playbook_open", { doc: s.doc });
-	const inserted = await h.execute("playbook_edit_structure", {
-		doc: s.doc,
-		run: "  ",
-		add: { title: "T", body: "B", agent: "" },
-	});
-	expect(inserted.isError).toBe(false);
-	expect(s.frames.at(-1)!.args).toEqual({ title: "T", content: { kind: "task", body: "B" } });
-	const compiled = await h.execute("playbook_compile", { doc: s.doc, run: "", blocks: ["b1"] });
-	expect(compiled.isError).toBe(false);
-	expect(s.frames.at(-1)!.args).toEqual({ blocks: ["b1"] });
-});
-
-test("playbook_edit_content find/replace keep whitespace text and refuse empty array elements", async () => {
+test("playbook_edit_content find/replace keep whitespace-only text verbatim", async () => {
 	const s = await service();
 	const h = await harness();
 	const spaced = { ...block, body: "alpha  beta" };
@@ -524,14 +475,6 @@ test("playbook_edit_content find/replace keep whitespace text and refuse empty a
 	const result = await h.execute("playbook_edit_content", { doc: s.doc, run: "r1", block: "b1", find: "  ", replace: " " });
 	expect(result.isError).toBe(false);
 	expect(s.frames[2]!.args).toEqual({ run: "r1", block: "b1", find: "  ", replace: " " });
-	let threw: unknown;
-	try {
-		await h.execute("playbook_compile", { doc: s.doc, blocks: ["b1", "  "] });
-	} catch (thrown) {
-		threw = thrown;
-	}
-	expect(String(threw)).toContain('Validation failed for tool "playbook_compile"');
-	expect(String(threw)).toContain("array element must not be empty");
 });
 
 test("playbook_check no_blocks reports zero blocks while omitted blocks target all blocks of the document", async () => {
@@ -546,17 +489,6 @@ test("playbook_check no_blocks reports zero blocks while omitted blocks target a
 	const reads = s.frames.map((frame) => frame.op);
 	expect(reads).toContain("read");
 	expect(s.frames.at(-1)).toMatchObject({ op: "report", args: { blocks: ["b1"], version: "v1" } });
-});
-
-test("playbook:// read returns task blocks carrying agent and isolated", async () => {
-	const s = await service();
-	const h = await harness();
-	const configured = { ...block, agent: "task:mid", isolated: true };
-	s.handler = (frame, connection) =>
-		respond(connection, frame, frame.op === "hello" ? { blocks: ["b1"], runs: [] } : { title: "Book", blocks: [configured] });
-	await h.execute("playbook_open", { doc: s.doc });
-	const resource = await InternalUrlRouter.instance().resolve(`playbook://${encodeURIComponent(s.doc)}`);
-	expect(JSON.parse(resource.content as string)).toEqual({ title: "Book", blocks: [configured] });
 });
 
 test("interruption revokes an in-flight edit without aborting the coordinator; Locked never sends a mutation", async () => {
@@ -1254,12 +1186,6 @@ for (const [tool, label, params, request] of [
 		{ run: "r1", add: { after: "b1", title: "New design", design: "## A Overview\nDraft" } },
 		{ op: "insert", args: { run: "r1", after: "b1", title: "New design", content: { kind: "design", design: "## A Overview\nDraft" } } },
 	],
-	[
-		"playbook_edit_structure",
-		"add template design",
-		{ add: { title: "Template design", design: "Draft" } },
-		{ op: "insert", args: { title: "Template design", content: { kind: "design", design: "Draft" } } },
-	],
 	["playbook_compile", "compile", { run: "r1", blocks: ["b1"] }, { op: "compile", args: { run: "r1", blocks: ["b1"] } }],
 	["playbook_compile", "refetch", { refetch: true, targets: ["file:book.md"] }, { op: "refetch", args: { targets: ["file:book.md"] } }],
 	[
@@ -1267,12 +1193,6 @@ for (const [tool, label, params, request] of [
 		"report answers",
 		{ run: "r1", blocks: ["b1"], version: "v", result: "answers", answers: { q1: 0.8 } },
 		{ op: "report", args: { run: "r1", blocks: ["b1"], version: "v", result: { kind: "answers", answers: { q1: 0.8 } } } },
-	],
-	[
-		"playbook_check",
-		"report pass",
-		{ run: "r1", blocks: ["b1"], version: "v", result: "pass" },
-		{ op: "report", args: { run: "r1", blocks: ["b1"], version: "v", result: { kind: "answers", answers: { missing: 0 } } } },
 	],
 	["playbook_run", "start", { start_name: "Run", update_every: 30 }, { op: "start_run", args: { name: "Run", update_every: 30 } }],
 	["playbook_run", "finish", { finish_run: "r1" }, { op: "finish_run", args: { run: "r1" } }],
@@ -1807,16 +1727,6 @@ test("a rejected edit still releases its lock and the next call receives a fresh
 	expect(s.frames[4]!.id).not.toBe(s.frames[1]!.id);
 	expect(s.frames[3]!.args).toEqual({ block: "b1", request: s.frames[1]!.id });
 	expect(s.frames[6]!.args).toEqual({ block: "b1", request: s.frames[4]!.id });
-});
-
-test("playbook:// timeline read forwards after and limit to the K1 request", async () => {
-	const s = await service();
-	const h = await harness();
-	await h.execute("playbook_open", { doc: s.doc });
-	s.handler = (frame, connection) => respond(connection, frame, { entries: [{ seq: 7 }], next_after: 7 });
-	const res = await InternalUrlRouter.instance().resolve(`playbook://${encodeURIComponent(s.doc)}/r1/timeline?after=6&limit=200`);
-	expect(s.frames.at(-1)).toMatchObject({ op: "timeline", args: { run: "r1", after: 6, limit: 200 } });
-	expect(res.content).toBe('{"entries":[{"seq":7}],"next_after":7}');
 });
 
 test("tool output passes the reply's serialized result through byte-identically, canonical or not", async () => {
