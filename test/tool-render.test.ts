@@ -1,6 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { chmod, mkdtemp, realpath, rm } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { z as zod } from "@oh-my-pi/omptype/zod";
 import type {
 	AgentToolResult,
@@ -13,11 +12,9 @@ import type {
 import { bridgeValueFromToolResult } from "@oh-my-pi/pi-coding-agent/eval/js/tool-bridge";
 import { IpcServer } from "@oh-my-pi/pi-natives";
 import { resolveChildren, setNativeRenderingForTest, type UiNode } from "@oh-my-pi/pi-tui";
-import { readPluginManifest } from "../omomp-shared/tern-plugin";
 import { documentEndpoint, type Request } from "../src/domain/protocol";
 import { createPlaybook } from "../src/extension/eval-prelude";
 import extension from "../src/extension/index";
-import { ensureTernPlugin } from "../src/extension/tern-setup";
 
 type Frame = Request & { readonly id: string };
 type Reply = { readonly ok: true; readonly result?: unknown } | { readonly ok: false; readonly code: string; readonly message: string };
@@ -48,30 +45,6 @@ beforeAll(async () => {
 	ternConfig = await mkdtemp("/tmp/pb-render-tern-");
 	process.env.TERN_CONFIG_DIR = ternConfig;
 	process.env.TERN_DAEMON_SOCKET = `${ternConfig}/daemon.sock`;
-	const plugins = `${ternConfig}/plugins`;
-	const manifest = await readPluginManifest(resolve(import.meta.dir, "../tern-plugin"), "omp-playbooks");
-	if (!manifest.ok) throw new Error(`tern-plugin manifest: ${JSON.stringify(manifest.error)}`);
-	const bin = `${ternConfig}/bin`;
-	await Bun.write(
-		`${bin}/tern`,
-		`#!/bin/sh
-case "$2" in
-	dir) printf '{\\n  "dir": "${plugins}"\\n}\\n' ;;
-	link) mkdir -p '${plugins}'; printf '%s' "$3" > '${plugins}/omp-playbooks.path'; printf '{}\\n' ;;
-	list) printf '{"plugins":[{"id":"omp-playbooks","version":"${manifest.value.version}","css":"","status":"ready"}]}\\n' ;;
-	reload) printf '{}\\n' ;;
-esac
-`,
-	);
-	await chmod(`${bin}/tern`, 0o755);
-	const path = process.env.PATH;
-	process.env.PATH = `${bin}:${path ?? ""}`;
-	try {
-		await ensureTernPlugin();
-	} finally {
-		if (path === undefined) delete process.env.PATH;
-		else process.env.PATH = path;
-	}
 });
 
 afterAll(() => rm(ternConfig, { recursive: true, force: true }));
