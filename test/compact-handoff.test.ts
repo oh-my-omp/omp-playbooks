@@ -21,9 +21,12 @@ import {
 import { documentEndpoint, type EventPayload, paneEndpoint, type Request } from "../src/domain/protocol";
 import extension, { createPlaybookCompactHandoff } from "../src/extension/index";
 import { formatPlaybookUrl } from "../src/extension/playbook-url";
+import { isolateTern } from "./fake-tern";
 
 type Cleanup = () => void | Promise<void>;
 const cleanup: Cleanup[] = [];
+
+isolateTern();
 
 let originalTernPane: string | undefined;
 let pane: string;

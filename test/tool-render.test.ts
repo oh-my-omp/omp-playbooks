@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { z as zod } from "@oh-my-pi/omptype/zod";
 import type {
@@ -15,6 +15,7 @@ import { resolveChildren, setNativeRenderingForTest, type UiNode } from "@oh-my-
 import { documentEndpoint, type Request } from "../src/domain/protocol";
 import { createPlaybook } from "../src/extension/eval-prelude";
 import extension from "../src/extension/index";
+import { isolateTern } from "./fake-tern";
 
 type Frame = Request & { readonly id: string };
 type Reply = { readonly ok: true; readonly result?: unknown } | { readonly ok: false; readonly code: string; readonly message: string };
@@ -39,15 +40,7 @@ const run = {
 const block = { id: "b1", kind: "task", title: "Block", body: "Body", status: "todo" };
 
 const cleanup: (() => void | Promise<void>)[] = [];
-let ternConfig: string;
-
-beforeAll(async () => {
-	ternConfig = await mkdtemp("/tmp/pb-render-tern-");
-	process.env.TERN_CONFIG_DIR = ternConfig;
-	process.env.TERN_DAEMON_SOCKET = `${ternConfig}/daemon.sock`;
-});
-
-afterAll(() => rm(ternConfig, { recursive: true, force: true }));
+isolateTern();
 
 afterEach(async () => {
 	setNativeRenderingForTest(false);
