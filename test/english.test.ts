@@ -1,5 +1,4 @@
-import { describe, expect, test } from "bun:test";
-import { language } from "../omomp-shared/i18n";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { availableAgents } from "../src/extension/agents";
 import { initPrompt } from "../src/service/coordinators";
 import { draftDiagnostics } from "../src/service/draft/components";
@@ -18,7 +17,16 @@ function texts(nodes: readonly TspNode[]): string[] {
 	});
 }
 
-describe.skipIf(language() !== "en")("English texts", () => {
+describe("English texts", () => {
+	let previous: string | undefined;
+	beforeEach(() => {
+		previous = process.env.OMOMP_LANG;
+		process.env.OMOMP_LANG = "en";
+	});
+	afterEach(() => {
+		if (previous === undefined) delete process.env.OMOMP_LANG;
+		else process.env.OMOMP_LANG = previous;
+	});
 	test("the pane, its overlays and notices have no Chinese", async () => {
 		const pane = await fixture([task("b1", "Do it."), design("b2")]);
 		const seen: string[] = [];
@@ -60,17 +68,6 @@ describe.skipIf(language() !== "en")("English texts", () => {
 		expect(refused).not.toBeNull();
 		expect(HAN.test(refused!)).toBe(false);
 	});
-});
-
-test.skipIf(language() === "en")("the English texts hold in an English process", () => {
-	const run = Bun.spawnSync(["bun", "test", "test/english.test.ts"], {
-		cwd: `${import.meta.dir}/..`,
-		env: { ...process.env, OMOMP_LANG: "en" },
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	expect(run.stderr.toString()).toContain(" 0 fail");
-	expect(run.exitCode).toBe(0);
 });
 
 registerCoreCleanup();
