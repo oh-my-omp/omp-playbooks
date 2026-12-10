@@ -8,6 +8,7 @@ import { checks } from "../src/service/checks";
 import { Core } from "../src/service/core";
 import { references } from "../src/service/references";
 import { createStore } from "../src/service/store";
+import { ManualClock } from "./manual-clock";
 
 const template: DocRef = { kind: "template" };
 const initial: PlaybookDoc = {
@@ -39,10 +40,8 @@ const designInitial: PlaybookDoc = {
 const ONE_SECOND_WINDOW = 1_150;
 const resources: { core: Core; conn: Connection; directory: string }[] = [];
 
-async function eventually(predicate: () => boolean, timeout = ONE_SECOND_WINDOW): Promise<void> {
-	const deadline = performance.now() + timeout;
-	while (!predicate() && performance.now() < deadline) await Bun.sleep(10);
-	expect(predicate()).toBe(true);
+async function eventually(clock: ManualClock, predicate: () => boolean, timeout = ONE_SECOND_WINDOW): Promise<void> {
+	expect(await clock.until(predicate, timeout)).toBe(true);
 }
 
 function fixture(doc: PlaybookDoc = initial) {
@@ -60,10 +59,13 @@ function fixture(doc: PlaybookDoc = initial) {
 	};
 	const fetchOutcome: FetchOutcome = { ok: true, at: 100, value: { kind: "file", text: "fixed external content" } };
 	let fetchCalls = 0;
+	const clock = new ManualClock(Date.now());
 	const core = new Core({
 		store,
 		references,
 		checks,
+		now: () => clock.now(),
+		scheduler: clock,
 		fetcher: {
 			async fetch() {
 				fetchCalls++;
@@ -110,6 +112,7 @@ function fixture(doc: PlaybookDoc = initial) {
 	};
 	return {
 		core,
+		clock,
 		store,
 		directory,
 		path,
@@ -142,7 +145,7 @@ describe("core disk persistence — README S2 / contracts K4", () => {
 		test(`${label} is not applied or overwritten, reports an error, and permits writes after recovery`, async () => {
 			const f = fixture();
 			f.externalText(template, invalid);
-			await eventually(() => f.core.view(template).errors.some((error) => error.includes("文件不能解析")));
+			await eventually(f.clock, () => f.core.view(template).errors.some((error) => error.includes("文件不能解析")));
 			expect(f.document(template)).toEqual(initial);
 			expect(
 				f.core.edit(
@@ -153,15 +156,15 @@ describe("core disk persistence — README S2 / contracts K4", () => {
 					"human edit while file is invalid",
 				),
 			).toBeNull();
-			await Bun.sleep(ONE_SECOND_WINDOW);
+			await f.clock.pass(ONE_SECOND_WINDOW);
 			expect(readFileSync(f.path, "utf8")).toBe(invalid);
 			expect(f.core.view(template).errors.length).toBeGreaterThan(0);
 			const recovered = f.document(template);
 			f.externalDoc(template, recovered);
-			await eventually(() => f.core.view(template).errors.length === 0);
+			await eventually(f.clock, () => f.core.view(template).errors.length === 0);
 			expect(f.document(template)).toEqual(recovered);
 			expect(f.core.setStatus(template, "b2", "done")).toBeNull();
-			await eventually(() => readFileSync(f.path, "utf8") === f.store.serialize(f.document(template), null));
+			await eventually(f.clock, () => readFileSync(f.path, "utf8") === f.store.serialize(f.document(template), null));
 		}, 6_000);
 	}
 
@@ -173,20 +176,20 @@ describe("core disk persistence — README S2 / contracts K4", () => {
 			if (ref === null || ref.kind === "template") changedTitles.push(f.core.view(template).title);
 		});
 		f.externalDoc(template, { ...initial, title: "title-only disk edit" });
-		await eventually(() => f.core.view(template).title === "title-only disk edit");
+		await eventually(f.clock, () => f.core.view(template).title === "title-only disk edit");
 		expect(changedTitles).toContain("title-only disk edit");
 	});
 
 	test("repairing an invalid file to identical content invalidates the error view", async () => {
 		const f = fixture();
 		f.externalText(template, "title: [");
-		await eventually(() => f.core.view(template).errors.length > 0);
+		await eventually(f.clock, () => f.core.view(template).errors.length > 0);
 		const observedErrors: number[] = [];
 		f.core.onChange((ref) => {
 			if (ref === null || ref.kind === "template") observedErrors.push(f.core.view(template).errors.length);
 		});
 		f.externalDoc(template, initial);
-		await eventually(() => f.core.view(template).errors.length === 0);
+		await eventually(f.clock, () => f.core.view(template).errors.length === 0);
 		expect(observedErrors).toContain(0);
 	});
 
@@ -210,13 +213,13 @@ describe("core disk persistence — README S2 / contracts K4", () => {
 			).toBeNull();
 			expect(f.store.readTemplate()).toEqual({ ok: true, doc: before, run: null });
 			f.externalDoc(template, after);
-			await eventually(() => f.block(template, "b2").block.content.kind === after.blocks[1]!.content.kind);
+			await eventually(f.clock, () => f.block(template, "b2").block.content.kind === after.blocks[1]!.content.kind);
 			expect(f.block(template, "b2").block).toEqual({ ...after.blocks[1]!, title: committedTitle });
 			const expected: PlaybookDoc = {
 				...after,
 				blocks: after.blocks.map((block) => (block.id === "b2" ? { ...block, title: committedTitle } : block)),
 			};
-			await eventually(() => Bun.deepEquals(f.store.readTemplate(), { ok: true, doc: expected, run: null }));
+			await eventually(f.clock, () => Bun.deepEquals(f.store.readTemplate(), { ok: true, doc: expected, run: null }));
 		});
 	}
 
@@ -235,9 +238,9 @@ describe("core disk persistence — README S2 / contracts K4", () => {
 			...initial,
 			blocks: initial.blocks.map((block) => (block.id === "b2" ? { ...block, title: "disk title only" } : block)),
 		});
-		await eventually(() => f.block(template, "b2").block.title === "disk title only");
+		await eventually(f.clock, () => f.block(template, "b2").block.title === "disk title only");
 		expect(fieldText(f.block(template, "b2").block, "body")).toBe("newly committed human body");
-		await eventually(() => readFileSync(f.path, "utf8") === f.store.serialize(f.document(template), null));
+		await eventually(f.clock, () => readFileSync(f.path, "utf8") === f.store.serialize(f.document(template), null));
 	});
 	test("human edits write a complete atomic replacement while an existing reader retains the old file", async () => {
 		const f = fixture();
@@ -245,7 +248,7 @@ describe("core disk persistence — README S2 / contracts K4", () => {
 		const reader = openSync(f.path, "r");
 		try {
 			expect(f.core.edit(template, "b2", "body", "before", "Human body")).toBeNull();
-			await eventually(() => readFileSync(f.path, "utf8").includes("Human body"));
+			await eventually(f.clock, () => readFileSync(f.path, "utf8").includes("Human body"));
 			expect(readFileSync(reader, "utf8")).toBe(before);
 			expect(structuredClone(f.store.readTemplate())).toMatchObject({
 				ok: true,
@@ -261,7 +264,7 @@ describe("core disk persistence — README S2 / contracts K4", () => {
 		const { run, ref } = await f.startRun();
 		await f.request({ op: "lock", args: { run, block: "b2" } });
 		expect(await f.request({ op: "write", args: { run, block: "b2", text: "Run body" } })).toMatchObject({ ok: true });
-		await eventually(() => readFileSync(f.pathFor(ref), "utf8").includes("Run body"));
+		await eventually(f.clock, () => readFileSync(f.pathFor(ref), "utf8").includes("Run body"));
 		expect(readFileSync(f.path, "utf8")).not.toContain("Run body");
 	});
 	test("external insertion deletion field changes and order are recorded independently", async () => {
@@ -285,7 +288,7 @@ describe("core disk persistence — README S2 / contracts K4", () => {
 			],
 		};
 		f.externalDoc(template, next);
-		await eventually(() => Bun.deepEquals(f.document(template), next));
+		await eventually(f.clock, () => Bun.deepEquals(f.document(template), next));
 		const entries = f.store.readLog(template).entries;
 		for (const type of ["block_added", "block_deleted", "block_edited", "progress_changed", "blocks_reordered"])
 			expect(entries.some((entry) => entry.data.type === type)).toBe(true);
@@ -301,7 +304,7 @@ describe("core disk persistence — README S2 / contracts K4", () => {
 				block.id === "b2" ? { ...block, content: { kind: "task", body: "before", isolated: true } } : block,
 			),
 		});
-		await eventually(() => {
+		await eventually(f.clock, () => {
 			const content = f.block(template, "b2").block.content;
 			return content.kind === "task" && content.isolated === true;
 		});
@@ -313,7 +316,7 @@ describe("core disk persistence — README S2 / contracts K4", () => {
 		await f.hello();
 		await f.request({ op: "launch", args: { blocks: ["b1"] } });
 		f.externalDoc(template, { ...initial, blocks: initial.blocks.filter((block) => block.id !== "b2") });
-		await eventually(() => f.events.some((event) => event.event === "block_changed"), 4_000);
+		await eventually(f.clock, () => f.events.some((event) => event.event === "block_changed"), 4_000);
 		expect(f.events).toContainEqual(
 			expect.objectContaining({
 				event: "block_changed",

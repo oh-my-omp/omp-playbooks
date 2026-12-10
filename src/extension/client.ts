@@ -17,6 +17,8 @@ type State =
 	| { readonly kind: "connected"; readonly link: Link; readonly hello: unknown }
 	| { readonly kind: "closed" };
 
+const RECONNECT_DELAY_MS = 2_000;
+
 function rawResult(line: string, id: string): string | undefined {
 	const prefix = `{"id":${JSON.stringify(id)},"ok":true,"result":`;
 	return line.startsWith(prefix) && line.endsWith("}") ? line.slice(prefix.length, -1) : undefined;
@@ -30,6 +32,7 @@ export class K1Client {
 		private readonly helloArgs: Extract<Request, { op: "hello" }>["args"],
 		private readonly parseFrame: (input: unknown) => ServerFrame,
 		private readonly onEvent: (event: EventPayload) => void | Promise<void>,
+		private readonly reconnectDelayMs = RECONNECT_DELAY_MS,
 	) {}
 
 	get connected(): boolean {
@@ -166,7 +169,7 @@ export class K1Client {
 		this.reconnect = setTimeout(() => {
 			this.reconnect = undefined;
 			void this.connect();
-		}, 2_000);
+		}, this.reconnectDelayMs);
 		this.reconnect.unref();
 	}
 }

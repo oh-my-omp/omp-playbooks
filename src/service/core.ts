@@ -35,6 +35,7 @@ import type {
 } from "../domain/model";
 import { coordinatorField, fieldText, freshProgress, humanFieldValid, idNumber, isOrchestration, withField } from "../domain/model";
 import type {
+	Cancel,
 	ChecksModule,
 	Connection,
 	CoordinatorStatus,
@@ -45,6 +46,7 @@ import type {
 	LaunchChanges,
 	ReferencesModule,
 	RenderStatus,
+	Scheduler,
 	ServiceRecord,
 	Store,
 } from "../domain/ports";
@@ -66,7 +68,15 @@ export interface CoreDeps {
 	readonly checks: ChecksModule;
 	readonly panes: PaneControl;
 	readonly now?: () => number;
+	readonly scheduler?: Scheduler;
 }
+
+const systemScheduler: Scheduler = {
+	schedule(delayMs, run) {
+		const timer = setTimeout(run, delayMs);
+		return () => clearTimeout(timer);
+	},
+};
 
 type DocKey = "template" | RunId;
 
@@ -79,7 +89,7 @@ interface DocState {
 	readonly contents: Map<BlockId, BlockContent>;
 	lastDoc: PlaybookDoc;
 	lastMtime: number;
-	writeTimer: Timer | undefined;
+	writeTimer: Cancel | undefined;
 	parseError: string | null;
 	findings: Map<BlockId, Findings>;
 	render: Map<BlockId, RenderStatus>;
@@ -131,7 +141,7 @@ interface LaunchState {
 	record: Launch;
 	pending: { event: string; maxSeq: number; result: CompileResult } | null;
 	deadline: number | null;
-	timer: Timer | undefined;
+	timer: Cancel | undefined;
 	generation: number;
 	judging: boolean;
 }
@@ -246,6 +256,7 @@ export class Core implements CoreApi, K1Handler {
 	readonly #checks: ChecksModule;
 	readonly #panes: PaneControl;
 	readonly #now: () => number;
+	readonly #scheduler: Scheduler;
 
 	readonly #docs = new Map<DocKey, DocState>();
 	readonly #finished = new Map<RunId, FinishedRun>();
@@ -256,7 +267,7 @@ export class Core implements CoreApi, K1Handler {
 	readonly #finishedTargets = new Set<TargetKey>();
 	readonly #inflight = new Map<TargetKey, Promise<FetchOutcome>>();
 	readonly #listeners = new Set<(ref: DocRef | null) => void>();
-	readonly #reminders = new Map<RunId, Timer>();
+	readonly #reminders = new Map<RunId, Cancel>();
 	readonly #errors: string[] = [];
 
 	#maxBlock = 0;
@@ -266,7 +277,7 @@ export class Core implements CoreApi, K1Handler {
 	#eventSeq = 0;
 	#agentsAsked = 0;
 	#conn: ConnState | null = null;
-	#diskTimer: Timer | undefined;
+	#diskPoll: Cancel | undefined;
 
 	constructor(deps: CoreDeps) {
 		this.#store = deps.store;
@@ -275,6 +286,7 @@ export class Core implements CoreApi, K1Handler {
 		this.#checks = deps.checks;
 		this.#panes = deps.panes;
 		this.#now = deps.now ?? Date.now;
+		this.#scheduler = deps.scheduler ?? systemScheduler;
 	}
 
 	load(): string | null {
@@ -301,21 +313,29 @@ export class Core implements CoreApi, K1Handler {
 		}
 		for (const doc of this.#docs.values()) for (const block of doc.blocks) this.#maxBlock = Math.max(this.#maxBlock, idNumber(block.id));
 		for (const doc of this.#docs.values()) if (doc.run?.status === "running") this.#scheduleReminder(doc.run.id, true);
-		this.#diskTimer = setInterval(() => this.#pollDisk(), DISK_POLL_MS);
+		this.#armDiskPoll();
 		for (const key of this.#docs.keys()) void this.#recomputeChecks(key);
 		return null;
 	}
 
 	stop(): void {
-		clearInterval(this.#diskTimer);
-		for (const timer of this.#reminders.values()) clearTimeout(timer);
-		for (const launch of this.#launches.values()) clearTimeout(launch.timer);
+		this.#diskPoll?.();
+		this.#diskPoll = undefined;
+		for (const cancel of this.#reminders.values()) cancel();
+		for (const launch of this.#launches.values()) launch.timer?.();
 		for (const doc of this.#docs.values()) {
 			if (doc.writeTimer) {
-				clearTimeout(doc.writeTimer);
+				doc.writeTimer();
 				this.#writeNow(doc);
 			}
 		}
+	}
+
+	#armDiskPoll(): void {
+		this.#diskPoll = this.#scheduler.schedule(DISK_POLL_MS, () => {
+			this.#armDiskPoll();
+			this.#pollDisk();
+		});
 	}
 
 	#newDocState(
@@ -630,10 +650,10 @@ export class Core implements CoreApi, K1Handler {
 
 	#scheduleWrite(doc: DocState): void {
 		if (doc.writeTimer) return;
-		doc.writeTimer = setTimeout(() => {
+		doc.writeTimer = this.#scheduler.schedule(WRITE_DELAY_MS, () => {
 			doc.writeTimer = undefined;
 			this.#writeNow(doc);
-		}, WRITE_DELAY_MS);
+		});
 	}
 
 	#writeNow(doc: DocState): void {
@@ -647,7 +667,7 @@ export class Core implements CoreApi, K1Handler {
 
 	#writeRunNow(doc: DocState): void {
 		if (doc.writeTimer) {
-			clearTimeout(doc.writeTimer);
+			doc.writeTimer();
 			doc.writeTimer = undefined;
 		}
 		this.#writeNow(doc);
@@ -760,14 +780,14 @@ export class Core implements CoreApi, K1Handler {
 	}
 
 	#scheduleJudge(launch: LaunchState): void {
-		clearTimeout(launch.timer);
+		launch.timer?.();
 		launch.timer = undefined;
 		if (launch.deadline === null) return;
 		const wait = Math.max(0, launch.deadline - this.#now());
-		launch.timer = setTimeout(() => {
+		launch.timer = this.#scheduler.schedule(wait, () => {
 			launch.timer = undefined;
 			void this.#judge(launch);
-		}, wait);
+		});
 	}
 
 	async #judge(launch: LaunchState): Promise<void> {
@@ -838,7 +858,7 @@ export class Core implements CoreApi, K1Handler {
 		launch.generation++;
 		launch.pending = null;
 		launch.deadline = null;
-		clearTimeout(launch.timer);
+		launch.timer?.();
 		launch.timer = undefined;
 		this.#setLaunch(launch, { ...launch.record, closed: { at: this.#now(), by } });
 		this.#append(this.#live(keyOfRun(launch.record.run)), origin, { type: "launch_closed", launch: launch.record.id });
@@ -862,8 +882,7 @@ export class Core implements CoreApi, K1Handler {
 	}
 
 	#scheduleReminder(run: RunId, startup = false): void {
-		const existing = this.#reminders.get(run);
-		clearTimeout(existing);
+		this.#reminders.get(run)?.();
 		this.#reminders.delete(run);
 		const doc = this.#docs.get(run);
 		const meta = doc?.run;
@@ -877,7 +896,7 @@ export class Core implements CoreApi, K1Handler {
 		}
 		this.#reminders.set(
 			run,
-			setTimeout(() => this.#fireReminder(run, due), wait),
+			this.#scheduler.schedule(wait, () => this.#fireReminder(run, due)),
 		);
 	}
 
@@ -1488,7 +1507,7 @@ export class Core implements CoreApi, K1Handler {
 		launch.generation++;
 		launch.pending = null;
 		launch.judging = false;
-		clearTimeout(launch.timer);
+		launch.timer?.();
 		launch.timer = undefined;
 		const dirty = launch.record.dirty.filter(([, seq]) => seq > accepted);
 		this.#setLaunch(launch, { ...launch.record, baselines: [...launch.record.baselines, result.text], notified: null, dirty });
@@ -1676,7 +1695,7 @@ export class Core implements CoreApi, K1Handler {
 		const asked = ++this.#agentsAsked;
 		conn.conn.send({ event: "agents_requested", data: {} });
 		this.#emit(null);
-		setTimeout(() => {
+		this.#scheduler.schedule(AGENTS_WAIT_MS, () => {
 			const now = this.#conn;
 			if (asked !== this.#agentsAsked || !now || now.session === null) return;
 			if (now.agents.kind !== "pending" && now.agents.kind !== "unasked") return;
@@ -1688,7 +1707,7 @@ export class Core implements CoreApi, K1Handler {
 				),
 			};
 			this.#emit(null);
-		}, AGENTS_WAIT_MS);
+		});
 	}
 
 	async focusCoordinator(): Promise<string | null> {

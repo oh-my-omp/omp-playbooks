@@ -455,8 +455,8 @@ function fileAppears(path: string): Promise<void> {
 function parseFrame(value: unknown): ServerFrame {
 	return value as ServerFrame;
 }
-function client(path: string): K1Client {
-	const value = new K1Client(path, { session: "client-test" }, parseFrame, () => {});
+function client(path: string, reconnectDelayMs?: number): K1Client {
+	const value = new K1Client(path, { session: "client-test" }, parseFrame, () => {}, reconnectDelayMs);
 	cleanup.push(() => value.close());
 	return value;
 }
@@ -1197,14 +1197,15 @@ test("in-flight disconnect is Disconnected; automatic reconnect sends only hello
 		if (frame.op === "hello") respond(connection, frame, { blocks: [], runs: [] });
 		else connection.destroy();
 	};
-	const c = client(s.endpoint);
+	const reconnectDelayMs = 100;
+	const c = client(s.endpoint, reconnectDelayMs);
 	const reply = await c.request({ op: "post", args: { run: runId, kind: "update", text: "x" } });
 	expect(reply.ok).toBe(false);
 	if (!reply.ok) expect(reply.error.code).toBe("Disconnected");
-	await Bun.sleep(2150);
+	await Bun.sleep(reconnectDelayMs + 150);
 	expect(s.frames.map((frame) => frame.op)).toEqual(["hello", "post", "hello"]);
 	c.close();
-	await Bun.sleep(2150);
+	await Bun.sleep(reconnectDelayMs + 150);
 	expect(s.frames.map((frame) => frame.op)).toEqual(["hello", "post", "hello"]);
 });
 

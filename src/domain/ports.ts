@@ -165,6 +165,12 @@ export interface Connection {
 	close(): void;
 }
 
+export type Cancel = () => void;
+
+export interface Scheduler {
+	schedule(delayMs: number, run: () => void): Cancel;
+}
+
 export interface K1Handler {
 	connected(conn: Connection): void;
 	disconnected(conn: Connection): void;
