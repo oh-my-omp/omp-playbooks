@@ -1,15 +1,20 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
-import { z as zod } from "@oh-my-pi/omptype/zod";
-import type {
-	ExtensionAPI,
-	ExtensionContext,
-	SessionBeforeCompactEvent,
-	SessionCompactEvent,
-	SessionCompactingEvent,
-	SessionCompactingResult,
-	ToolDefinition,
+import * as zod from "@oh-my-pi/omptype/zod";
+import { DEFAULT_COMPACTION_SETTINGS } from "@oh-my-pi/pi-agent-core";
+import {
+	type ExtensionAgentIdentity,
+	type ExtensionContext,
+	type SessionBeforeCompactEvent,
+	type SessionCompactEvent,
+	type SessionCompactingEvent,
+	type SessionCompactingResult,
+	SessionManager,
+	type SourceInfo,
+	type ToolDefinition,
 } from "@oh-my-pi/pi-coding-agent";
+import { createNoOpUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/noop-ui-context";
+import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { IpcConnection, IpcServer } from "@oh-my-pi/pi-natives";
 import {
 	type CompactExtensionAPI,
@@ -18,6 +23,7 @@ import {
 	isCompacting,
 	releaseCompactionBarrier,
 } from "../omomp-shared/compact-handoff";
+import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub";
 import { documentEndpoint, type EventPayload, paneEndpoint, type Request } from "../src/domain/protocol";
 import extension, { createPlaybookCompactHandoff } from "../src/extension/index";
 import { formatPlaybookUrl } from "../src/extension/playbook-url";
@@ -90,37 +96,59 @@ async function mockPlaybookService() {
 	};
 }
 
-type EventHandler = (event: unknown, ctx: ExtensionContext) => unknown | Promise<unknown>;
+type EventHandler = (event: never, ctx: ExtensionContext) => unknown;
+type HostHandler = (event: unknown, ctx: ExtensionContext) => unknown | Promise<unknown>;
+type RegisteredTool = Pick<ToolDefinition, "name" | "description" | "parameters" | "execute">;
+
+const MAIN_AGENT: ExtensionAgentIdentity = { kind: "main", id: "Main", name: "main", depth: 0 };
+const EXTENSION_SOURCE: SourceInfo = { path: "<extension:omp-playbooks>", source: "extension", scope: "temporary", origin: "package" };
+
+function beforeCompactEvent(): SessionBeforeCompactEvent {
+	return {
+		type: "session_before_compact",
+		preparation: {
+			firstKeptEntryId: "",
+			messagesToSummarize: [],
+			turnPrefixMessages: [],
+			recentMessages: [],
+			isSplitTurn: false,
+			tokensBefore: 0,
+			fileOps: { read: new Set(), edited: new Set(), written: new Set() },
+			settings: DEFAULT_COMPACTION_SETTINGS,
+		},
+		branchEntries: [],
+		signal: new AbortController().signal,
+	};
+}
 
 async function extensionHarness() {
-	const tools = new Map<string, ToolDefinition>();
+	const tools = new Map<string, RegisteredTool>();
 	const handlers = new Map<string, EventHandler[]>();
 	const messages: { message: { customType: string; content: string; display: boolean }; options: unknown }[] = [];
 	const waiters: (() => void)[] = [];
 
-	const ctx = {
+	const ctx = stubExtensionContext({
 		cwd: "/tmp",
-		agent: { kind: "main" },
+		agent: MAIN_AGENT,
 		model: undefined,
-		sessionManager: {
-			getSessionId: () => "session-compact-test",
-			getBranch: () => [],
-			getEntries: () => [],
-			getLeafId: () => null,
-		},
+		sessionManager: SessionManager.inMemory("/tmp", undefined, { sessionId: "session-compact-test" }),
 		isIdle: () => true,
-		ui: {
-			notify: () => {},
-			select: async () => undefined,
-		},
-	} as unknown as ExtensionContext;
+		ui: createNoOpUIContext(() => false),
+	});
 
-	const api = {
+	const api = stubExtensionApi({
 		zod,
-		registerTool: (tool: ToolDefinition) => {
+		events: new EventBus(),
+		registerTool: (tool) => {
 			tools.set(tool.name, tool);
 		},
-		getAllTools: () => [...tools.keys()].map((name) => ({ name, sourceInfo: { source: "extension" } })),
+		getAllTools: () =>
+			[...tools.values()].map((tool) => ({
+				name: tool.name,
+				description: tool.description,
+				parameters: tool.parameters,
+				sourceInfo: EXTENSION_SOURCE,
+			})),
 		on: (event: string, handler: EventHandler) => {
 			const list = handlers.get(event) ?? [];
 			list.push(handler);
@@ -132,14 +160,14 @@ async function extensionHarness() {
 			messages.push({ message, options });
 			for (const resolve of waiters.splice(0)) resolve();
 		},
-	} as unknown as ExtensionAPI;
+	});
 
 	await extension(api);
 
 	async function emit(name: string, payload: unknown = {}): Promise<unknown> {
 		let last: unknown;
 		for (const handler of handlers.get(name) ?? []) {
-			const out = await handler(payload, ctx);
+			const out = await handler(payload as never, ctx);
 			if (out !== undefined) last = out;
 		}
 		return last;
@@ -210,25 +238,22 @@ describe("omp-playbooks compact handoff", () => {
 
 		const coordinator = getSharedCompactCoordinator();
 		coordinator.resetForTest();
-		const hostHandlers = new Map<string, EventHandler[]>();
+		const hostHandlers = new Map<string, HostHandler[]>();
 		const hostPi: CompactExtensionAPI = {
 			on(event: string, handler: unknown) {
 				const list = hostHandlers.get(event) ?? [];
-				list.push(handler as EventHandler);
+				list.push(handler as HostHandler);
 				hostHandlers.set(event, list);
 			},
 		};
 		coordinator.register(handoff);
 		coordinator.attachToHost(hostPi);
 
-		const ctx = {
+		const ctx = stubExtensionContext({
 			cwd: "/workspace",
 			model: undefined,
-			sessionManager: {
-				getEntries: () => [],
-				getLeafId: () => null,
-			},
-		} as unknown as ExtensionContext;
+			sessionManager: SessionManager.inMemory("/workspace"),
+		});
 
 		const emitHost = async (name: string, event: unknown) => {
 			let result: unknown;
@@ -239,14 +264,7 @@ describe("omp-playbooks compact handoff", () => {
 			return result;
 		};
 
-		await emitHost("session_before_compact", {
-			preparation: {
-				messagesToSummarize: [],
-				turnPrefixMessages: [],
-				fileOps: { read: new Set(), edited: new Set(), written: new Set() },
-			},
-			branchEntries: [],
-		} as unknown as SessionBeforeCompactEvent);
+		await emitHost("session_before_compact", beforeCompactEvent());
 		expect(coordinator.isCompacting(ctx.sessionManager)).toBe(true);
 
 		const compacting = (await emitHost("session.compacting", {
@@ -275,14 +293,7 @@ describe("omp-playbooks compact handoff", () => {
 		const h = await extensionHarness();
 		await h.execute("playbook_open", { doc: service.doc });
 
-		await h.emit("session_before_compact", {
-			preparation: {
-				messagesToSummarize: [],
-				turnPrefixMessages: [],
-				fileOps: { read: new Set(), edited: new Set(), written: new Set() },
-			},
-			branchEntries: [],
-		});
+		await h.emit("session_before_compact", beforeCompactEvent());
 		expect(isCompacting(h.ctx.sessionManager)).toBe(true);
 
 		const compacting = (await h.emit("session.compacting", {
