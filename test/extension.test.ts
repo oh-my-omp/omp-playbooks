@@ -3,29 +3,36 @@ import { randomUUID } from "node:crypto";
 import { existsSync, watch } from "node:fs";
 import { chmod, mkdtemp, realpath, rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { z as zod } from "@oh-my-pi/omptype/zod";
-import type {
-	AgentToolResult,
-	EvalToolParams,
-	ExtensionAPI,
-	ExtensionCommandContext,
-	ExtensionContext,
-	MessageRenderer,
-	SessionEntry,
-	SessionMessageEntry,
-	ToolCallEventResult,
-	ToolDefinition,
+import * as zod from "@oh-my-pi/omptype/zod";
+import {
+	type AgentToolResult,
+	type EvalToolParams,
+	type ExtensionAgentIdentity,
+	type ExtensionCommandContext,
+	type ExtensionContext,
+	type ExtensionUIContext,
+	type MessageRenderer,
+	type SessionEntry,
+	SessionManager,
+	type SessionMessageEntry,
+	type SourceInfo,
+	type ToolCallEventResult,
+	type ToolDefinition,
+	type ToolInfo,
 } from "@oh-my-pi/pi-coding-agent";
+import { createNoOpUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/noop-ui-context";
 import { InternalUrlRouter, parseInternalUrl } from "@oh-my-pi/pi-coding-agent/internal-urls";
 import { defaultFormData, type HtmlFormData } from "@oh-my-pi/pi-coding-agent/tools/html-form/data";
 import { parseHtmlForm, spansText } from "@oh-my-pi/pi-coding-agent/tools/html-form/parse";
+import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { IpcConnection, IpcServer } from "@oh-my-pi/pi-natives";
 import { resolveChildren, type UiKind, type UiNode } from "@oh-my-pi/pi-tui";
+import { logger } from "@oh-my-pi/pi-utils";
+import { stubExtensionApi, stubExtensionContext, UnstubbedHostMember } from "../omomp-shared/host-stub";
 import { language } from "../omomp-shared/i18n";
 import { listToolTopics, resolveToolTopic } from "../omomp-shared/internal-url";
 import { parseRunId } from "../src/domain/model";
 import { documentEndpoint, type EventPayload, paneEndpoint, type Request, type ServerFrame } from "../src/domain/protocol";
-import type { ToolDescription } from "../src/extension/agents";
 import { K1Client } from "../src/extension/client";
 import extension from "../src/extension/index";
 import { playbookTopics } from "../src/extension/topics";
@@ -46,11 +53,13 @@ const summary = {
 	retrospective: false,
 };
 const block = { id: "b1", kind: "task", title: "Block", body: "Body", status: "todo" };
-const builtinTask: ToolDescription = {
+const builtinTask: ToolInfo = {
 	name: "task",
 	description: "Spawn subagents.\n# Available Agents\n- `task:low`: Lowest tier\n- `task:mid`: Mid tier\n# Delegation",
+	parameters: {},
 	sourceInfo: { source: "builtin", path: "<builtin:task>", scope: "temporary", origin: "package" },
 };
+const EXTENSION_SOURCE: SourceInfo = { path: "<extension:omp-playbooks>", source: "extension", scope: "temporary", origin: "package" };
 const designBlock = {
 	id: "b3",
 	kind: "design",
@@ -163,12 +172,13 @@ async function service(pane: string | undefined = "document-pane", existingDoc?:
 type Message = Extract<SessionMessageEntry["message"], { role: string }>;
 type Assistant = Extract<Message, { role: "assistant" }>;
 type TextPart = Extract<Assistant["content"][number], { type: "text" | "thinking" }>;
-type Tool = Omit<ToolDefinition, "parameters"> & {
-	parameters: { parse(value: unknown): unknown };
+type Tool = Pick<ToolDefinition, "name" | "description" | "parameters" | "loadMode" | "defaultInactive" | "execute"> & {
 	docTopics?: () => Readonly<Record<string, string>>;
 };
+type CommandOnly = Exclude<keyof ExtensionCommandContext, keyof ExtensionContext>;
+type StoredRenderer = { draw(...args: Parameters<MessageRenderer>): ReturnType<MessageRenderer> };
 type ToolCallResult = (Omit<ToolCallEventResult, "input"> & { input?: EvalToolParams }) | undefined;
-type Handler = (event: unknown, ctx: ExtensionContext) => unknown | Promise<unknown>;
+type Handler = (event: never, ctx: ExtensionContext) => unknown;
 const USAGE: Assistant["usage"] = {
 	input: 0,
 	output: 0,
@@ -200,18 +210,31 @@ function assistantEntry(id: string, content: TextPart[]): SessionEntry {
 		},
 	};
 }
+function agentIdentity(kind: ExtensionAgentIdentity["kind"]): ExtensionAgentIdentity {
+	return kind === "main" ? { kind, id: "Main", name: "main", depth: 0 } : { kind, id: "0-Task", name: "task", depth: 1 };
+}
+function unstubbedCommand(member: CommandOnly): () => never {
+	return () => {
+		throw new UnstubbedHostMember("ExtensionCommandContext", member);
+	};
+}
+function validate(tool: Tool, params: unknown): unknown {
+	const schema = tool.parameters;
+	if (typeof schema !== "function") throw new Error(`${tool.name} declares a plain JSON Schema, not an omptype schema`);
+	return schema.assert(params);
+}
 function resultText(result: AgentToolResult): string {
 	const part = result.content[0];
 	if (part?.type !== "text") throw new Error("expected a text result");
 	return part.text;
 }
-async function harness(kind: "main" | "sub" = "main", builtins: readonly ToolDescription[] = []) {
+async function harness(kind: ExtensionAgentIdentity["kind"] = "main", builtins: readonly ToolInfo[] = []) {
 	const tools = new Map<string, Tool>();
 	const handlers = new Map<string, Handler>();
 	const commands = new Map<string, { handler(args: string, ctx: ExtensionCommandContext): Promise<void> }>();
 	const messages: { message: { customType: string; content: string; display: boolean; details?: unknown }; options: unknown }[] = [];
-	const renderers = new Map<string, MessageRenderer>();
-	const notices: { message: string; type: string }[] = [];
+	const renderers = new Map<string, StoredRenderer>();
+	const notices: { message: string; type?: string }[] = [];
 	const menus: { title: string; options: string[] }[] = [];
 	const choices: (string | null | undefined)[] = [];
 	const sent = Promise.withResolvers<void>();
@@ -227,17 +250,22 @@ async function harness(kind: "main" | "sub" = "main", builtins: readonly ToolDes
 		const next = answers.shift();
 		return next === null ? undefined : { data: next ? next(html) : defaultFormData(parseHtmlForm(html)) };
 	};
-	const ui = {
-		select: async (title: string, options: string[]) => {
+	const overrides: Pick<ExtensionUIContext, "select" | "notify" | "formDialog"> = {
+		select: async (title, items) => {
+			const options = items.map((item) => (typeof item === "string" ? item : item.label));
 			menus.push({ title, options });
 			const choice = choices.shift();
 			return choice === null ? undefined : typeof choice === "string" ? choice : options[0];
 		},
-		notify: (message: string, type: string) => {
+		notify: (message, type) => {
 			notices.push({ message, type });
 		},
-		formDialog: formDialog as typeof formDialog | undefined,
+		formDialog,
 	};
+	const ui = Object.assign(
+		createNoOpUIContext(() => false),
+		overrides,
+	);
 	let branch: SessionEntry[] = [
 		userEntry("user-1", "USER"),
 		assistantEntry("assistant-1", [
@@ -246,48 +274,83 @@ async function harness(kind: "main" | "sub" = "main", builtins: readonly ToolDes
 			{ type: "text", text: "FULL SECOND" },
 		]),
 	];
-	const ctx = {
-		agent: { kind },
-		sessionManager: { getSessionId: () => "session-test", getBranch: () => branch },
-		abort: () => {
-			aborted++;
-		},
-		isIdle: () => idle,
-		ui,
-	} as unknown as ExtensionCommandContext;
+	const sessionManager = Object.assign(SessionManager.inMemory("/tmp", undefined, { sessionId: "session-test" }), {
+		getBranch: () => branch,
+	} satisfies Pick<SessionManager, "getBranch">);
+	const commandOnly: Pick<ExtensionCommandContext, CommandOnly> = {
+		waitForIdle: unstubbedCommand("waitForIdle"),
+		newSession: unstubbedCommand("newSession"),
+		branch: unstubbedCommand("branch"),
+		navigateTree: unstubbedCommand("navigateTree"),
+		switchSession: unstubbedCommand("switchSession"),
+		reload: unstubbedCommand("reload"),
+	};
+	const ctx: ExtensionCommandContext = Object.assign(
+		stubExtensionContext({
+			cwd: "/tmp",
+			agent: agentIdentity(kind),
+			sessionManager,
+			abort: () => {
+				aborted++;
+			},
+			isIdle: () => idle,
+			ui,
+		}),
+		commandOnly,
+	);
 	const waiting: (() => void)[] = [];
 	const warnings: string[] = [];
-	const api = {
+	const api = stubExtensionApi({
 		zod,
-		registerTool: (value: Tool) => {
+		events: new EventBus(),
+		registerTool: (value) => {
 			tools.set(value.name, value);
 		},
-		getAllTools: () => [...[...tools.keys()].map((name) => ({ name, sourceInfo: { source: "extension" } })), ...builtins],
+		getAllTools: () => [
+			...[...tools.values()].map((tool) => ({
+				name: tool.name,
+				description: tool.description,
+				parameters: tool.parameters,
+				sourceInfo: EXTENSION_SOURCE,
+			})),
+			...builtins,
+		],
 		on: (event: string, handler: Handler) => {
 			handlers.set(event, handler);
 		},
 		registerCommand: (name: string, value: { handler(args: string, ctx: ExtensionCommandContext): Promise<void> }) => {
 			commands.set(name, value);
 		},
-		registerMessageRenderer: (customType: string, renderer: MessageRenderer) => {
-			renderers.set(customType, renderer);
+		registerMessageRenderer: (customType, renderer) => {
+			renderers.set(customType, { draw: renderer });
 		},
-		sendMessage: (message: { customType: string; content: string; display: boolean; details?: unknown }, options: unknown) => {
-			messages.push({ message, options });
+		sendMessage: (message, options) => {
+			if (
+				typeof message === "string" ||
+				message.customType === undefined ||
+				typeof message.content !== "string" ||
+				message.display === undefined
+			)
+				throw new Error(`the harness records custom messages with text content, not ${JSON.stringify(message)}`);
+			messages.push({
+				message: { ...message, customType: message.customType, content: message.content, display: message.display },
+				options,
+			});
 			sent.resolve();
 			for (const resolve of waiting.splice(0)) resolve();
 		},
 		logger: {
+			...logger,
 			warn: (message: string) => {
 				warnings.push(message);
 			},
 		},
-	} as unknown as ExtensionAPI;
+	});
 	await extension(api);
 	let started = false;
 	async function event(name: string, payload: unknown = {}): Promise<unknown> {
 		if (name === "session_start") started = true;
-		return handlers.get(name)?.(payload, ctx);
+		return handlers.get(name)?.(payload as never, ctx);
 	}
 	async function start(): Promise<void> {
 		if (!started) await event("session_start");
@@ -674,7 +737,7 @@ test("add asks two forms (message, log and kind, then block) and writes full tex
 	}
 	expect(h.notices.filter((notice) => notice.type === "error")).toEqual([]);
 	expect(() =>
-		h.tools.get("playbook_timeline")!.parameters.parse({ doc: s.doc, run: "r1", kind: "result", text: "x", origin: "human" }),
+		validate(h.tools.get("playbook_timeline")!, { doc: s.doc, run: "r1", kind: "result", text: "x", origin: "human" }),
 	).toThrow();
 });
 
@@ -1335,7 +1398,7 @@ function ofKind<K extends UiKind>(value: unknown, kind: K): UiNode<K>[] {
 function renderEvent(h: Awaited<ReturnType<typeof harness>>, message: SentEvent): unknown {
 	const renderer = h.renderers.get("playbook-event");
 	if (renderer === undefined) throw new Error("playbook-event has no renderer");
-	return renderer({ role: "custom", ...message, details: message.details, timestamp: 0 }, { expanded: false }, undefined as never);
+	return renderer.draw({ role: "custom", ...message, details: message.details, timestamp: 0 }, { expanded: false }, undefined as never);
 }
 
 function kvOf(section: UiNode<"section">): readonly { k: unknown; v: unknown }[] {
@@ -1683,7 +1746,7 @@ test("eval prelude binds through the registered strict Launch tool before waitin
 	const tool: Record<string, (params: Record<string, unknown>) => Promise<string>> = {};
 	for (const name of ["playbook_launch", "playbook_timeline"])
 		tool[name] = async (params) => {
-			h.tools.get(name)!.parameters.parse(params);
+			validate(h.tools.get(name)!, params);
 			const result = await h.execute(name, params);
 			return resultText(result);
 		};

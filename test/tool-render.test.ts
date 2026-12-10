@@ -1,17 +1,21 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
-import { z as zod } from "@oh-my-pi/omptype/zod";
-import type {
-	AgentToolResult,
-	ExtensionAPI,
-	ExtensionContext,
-	ExtensionTheme,
-	ToolDefinition,
-	ToolRenderResultOptions,
+import * as zod from "@oh-my-pi/omptype/zod";
+import {
+	type AgentToolResult,
+	type ExtensionContext,
+	type ExtensionTheme,
+	SessionManager,
+	type ToolDefinition,
+	type ToolRenderResultOptions,
 } from "@oh-my-pi/pi-coding-agent";
 import { bridgeValueFromToolResult } from "@oh-my-pi/pi-coding-agent/eval/js/tool-bridge";
+import { createNoOpUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/noop-ui-context";
+import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { IpcServer } from "@oh-my-pi/pi-natives";
 import { resolveChildren, setNativeRenderingForTest, type UiNode } from "@oh-my-pi/pi-tui";
+import { logger } from "@oh-my-pi/pi-utils";
+import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub";
 import { documentEndpoint, type Request } from "../src/domain/protocol";
 import { createPlaybook } from "../src/extension/eval-prelude";
 import extension from "../src/extension/index";
@@ -19,8 +23,14 @@ import { isolateTern } from "./fake-tern";
 
 type Frame = Request & { readonly id: string };
 type Reply = { readonly ok: true; readonly result?: unknown } | { readonly ok: false; readonly code: string; readonly message: string };
-type Tool = Omit<ToolDefinition, "parameters"> & { readonly mergeCallAndResult?: boolean };
-type Handler = (event: unknown, ctx: ExtensionContext) => unknown | Promise<unknown>;
+type RenderCall = NonNullable<ToolDefinition["renderCall"]>;
+type RenderResult = NonNullable<ToolDefinition["renderResult"]>;
+type Tool = Pick<ToolDefinition, "name" | "execute"> & {
+	readonly mergeCallAndResult?: boolean;
+	renderCall?(...args: Parameters<RenderCall>): ReturnType<RenderCall>;
+	renderResult?(...args: Parameters<RenderResult>): ReturnType<RenderResult>;
+};
+type Handler = (event: never, ctx: ExtensionContext) => unknown;
 
 const THEME = {} as ExtensionTheme;
 const COLLAPSED: ToolRenderResultOptions = { expanded: false, isPartial: false };
@@ -82,16 +92,17 @@ async function session(answer: (frame: Frame) => Reply) {
 	cleanup.push(() => server.close());
 	const tools = new Map<string, Tool>();
 	const handlers = new Map<string, Handler>();
-	const ctx = {
-		agent: { kind: "main" },
-		sessionManager: { getSessionId: () => "session-render", getBranch: () => [] },
+	const ctx = stubExtensionContext({
+		agent: { kind: "main", id: "Main", name: "main", depth: 0 },
+		sessionManager: SessionManager.inMemory(dir, undefined, { sessionId: "session-render" }),
 		isIdle: () => true,
 		abort: () => {},
-		ui: { notify: () => {}, select: async () => undefined },
-	} as unknown as ExtensionContext;
-	const api = {
+		ui: createNoOpUIContext(() => false),
+	});
+	const api = stubExtensionApi({
 		zod,
-		registerTool: (value: Tool) => {
+		events: new EventBus(),
+		registerTool: (value) => {
 			tools.set(value.name, value);
 		},
 		getAllTools: () => [],
@@ -101,12 +112,12 @@ async function session(answer: (frame: Frame) => Reply) {
 		registerCommand: () => {},
 		registerMessageRenderer: () => {},
 		sendMessage: () => {},
-		logger: { warn: () => {} },
-	} as unknown as ExtensionAPI;
+		logger: { ...logger, warn: () => {} },
+	});
 	await extension(api);
-	await handlers.get("session_start")?.({}, ctx);
+	await handlers.get("session_start")?.({} as never, ctx);
 	cleanup.push(async () => {
-		await handlers.get("session_shutdown")?.({}, ctx);
+		await handlers.get("session_shutdown")?.({} as never, ctx);
 	});
 	const tool = (name: string): Tool => {
 		const found = tools.get(name);
