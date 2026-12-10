@@ -6,7 +6,7 @@ import type { BlockId, DocRef, PlaybookDoc } from "../src/domain/model";
 import type { Connection, K1Handler, Store } from "../src/domain/ports";
 import type { Request } from "../src/domain/protocol";
 import { checks } from "../src/service/checks";
-import { Core } from "../src/service/core";
+import { Core, type CoreDeps } from "../src/service/core";
 import { references } from "../src/service/references";
 import { serveK1 } from "../src/service/socket";
 import { createStore } from "../src/service/store";
@@ -111,6 +111,58 @@ function arbiter(core: Core, tamper: Tamper): K1Handler {
 	};
 }
 
+function humanEdit(core: Core, tamper: Tamper, expected: string, text: string): Step {
+	const current = core.view(TEMPLATE).blocks.find((item) => item.block.id === "b1")?.block.title ?? expected;
+	const refusal = core.edit(TEMPLATE, "b1", "title", tamper === "human-edit-without-cas" ? current : expected, text);
+	return { kind: "human", block: "b1", expected, text, refusal };
+}
+
+type Real = { readonly kind: "real" };
+type StandIn<T> = { readonly kind: "stand-in"; readonly stand: T; readonly drift: string; readonly backstop: string };
+type TraceBoundaries = { readonly [Port in keyof CoreDeps]-?: Real | StandIn<NonNullable<CoreDeps[Port]>> } & {
+	readonly coordinators: StandIn<{ readonly crashable: typeof crashableCoordinator; readonly live: typeof liveCoordinator }>;
+	readonly human: StandIn<typeof humanEdit>;
+};
+
+const TRACE_BOUNDARIES = {
+	store: { kind: "real" },
+	references: { kind: "real" },
+	checks: { kind: "real" },
+	now: { kind: "real" },
+	scheduler: { kind: "real" },
+	fetcher: {
+		kind: "stand-in",
+		stand: { fetch: async () => ({ ok: true, at: 0, value: { kind: "file", text: "" } }) },
+		drift:
+			"real file, HTTP and GitHub reference fetches: latency, redirects, rate limits, expired credentials and content that changes between fetch and compile never enter the trace",
+		backstop: "no suite runs src/service/fetch.ts against real targets; compile a Playbook with file and https references before a release",
+	},
+	panes: {
+		kind: "stand-in",
+		stand: { ownPane: () => "service-pane", focusPane: async () => ({ ok: true }) },
+		drift:
+			"the Tern session daemon: real pane ids, `tern focus` refusing a parked or closed pane, and the service's own pane closing under it",
+		backstop:
+			"test/service-open.test.ts and the playbook-show cases of test/extension-commands.test.ts drive the tern CLI argv against a fake tern; a real Tern daemon only in the tern skill's real-window run",
+	},
+	coordinators: {
+		kind: "stand-in",
+		stand: { crashable: crashableCoordinator, live: liveCoordinator },
+		drift:
+			"omp coordinator sessions: the host's session_start/session_shutdown order, K1Client's hello on reconnect and lock ids, and how a crashed or suspended omp leaves its socket are replaced by raw K1 frames from a SIGKILLed bun child",
+		backstop:
+			"test/extension-*.test.ts and test/client.test.ts run the real extension and K1Client against a fake document service; a real omp coordinator in a Tern pane (omp-maintenance e2e) before a release",
+	},
+	human: {
+		kind: "stand-in",
+		stand: humanEdit,
+		drift:
+			"the person editing in the pane: the title the rendered card showed, keyboard input and redraw timing reach Core only as a direct core.edit with the title last seen",
+		backstop:
+			'test/ui.test.ts "stale inline edits cannot overwrite a concurrent title change" drives the pane over TSP keys into the same Core; real keyboard input only in the tern skill\'s real-window run',
+	},
+} satisfies TraceBoundaries;
+
 async function play(tamper: Tamper): Promise<{ readonly trace: readonly Step[]; readonly disk: PlaybookDoc }> {
 	const directory = mkdtempSync("/tmp/pb-k1-trace-");
 	cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
@@ -127,8 +179,8 @@ async function play(tamper: Tamper): Promise<{ readonly trace: readonly Step[]; 
 		store,
 		references,
 		checks,
-		fetcher: { fetch: async () => ({ ok: true, at: 0, value: { kind: "file", text: "" } }) },
-		panes: { ownPane: () => "service-pane", focusPane: async () => ({ ok: true }) },
+		fetcher: TRACE_BOUNDARIES.fetcher.stand,
+		panes: TRACE_BOUNDARIES.panes.stand,
 	});
 	expect(core.load()).toBeNull();
 	cleanups.push(() => core.stop());
@@ -150,20 +202,18 @@ async function play(tamper: Tamper): Promise<{ readonly trace: readonly Step[]; 
 	cleanups.push(() => server.close());
 
 	const trace: Step[] = [];
-	const a = await crashableCoordinator(endpoint);
+	const a = await TRACE_BOUNDARIES.coordinators.stand.crashable(endpoint);
 	for (const [id, request] of A_REQUESTS) {
 		const outcome = a.outcomes.get(id);
 		if (outcome === undefined) throw new Error(`coordinator A got no reply to ${id}`);
 		trace.push({ kind: "request", actor: "A", request, outcome });
 	}
-	const b = await liveCoordinator(endpoint);
+	const b = await TRACE_BOUNDARIES.coordinators.stand.live(endpoint);
 	const fromB = async (request: Request): Promise<void> => {
 		trace.push({ kind: "request", actor: "B", request, outcome: await b(request) });
 	};
 	const human = (expected: string, text: string): void => {
-		const current = core.view(TEMPLATE).blocks.find((item) => item.block.id === "b1")?.block.title ?? expected;
-		const refusal = core.edit(TEMPLATE, "b1", "title", tamper === "human-edit-without-cas" ? current : expected, text);
-		trace.push({ kind: "human", block: "b1", expected, text, refusal });
+		trace.push(TRACE_BOUNDARIES.human.stand(core, tamper, expected, text));
 	};
 
 	await fromB({ op: "hello", args: { session: "session-b", pane: "pane-b" } });
