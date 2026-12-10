@@ -10,6 +10,7 @@ import { Core } from "../src/service/core";
 import { launchFooter } from "../src/service/footer";
 import { references } from "../src/service/references";
 import { createStore } from "../src/service/store";
+import { ManualClock } from "./manual-clock";
 
 type ChangedEvent = Extract<EventPayload, { event: "block_changed" }>;
 const cleanups: (() => void)[] = [];
@@ -32,10 +33,13 @@ async function fixture(blocks: readonly Block[] = [block("b1", "Task:\n((b2))"),
 	store.write({ kind: "template" }, store.serialize({ title: "Launch integration", blocks }, null));
 	const fetchCalls: string[] = [];
 	let fetchOutcome: FetchOutcome = { ok: true, at: Date.parse("2026-01-01T00:00:00Z"), value: { kind: "file", text: "external before" } };
+	const clock = new ManualClock(Date.now());
 	const core = new Core({
 		store,
 		references,
 		checks,
+		now: () => clock.now(),
+		scheduler: clock,
 		fetcher: {
 			async fetch(target, baseDir) {
 				expect(baseDir).toBe(directory);
@@ -87,6 +91,7 @@ async function fixture(blocks: readonly Block[] = [block("b1", "Task:\n((b2))"),
 	}
 	return {
 		core,
+		clock,
 		store,
 		run,
 		ref,
@@ -105,10 +110,9 @@ async function fixture(blocks: readonly Block[] = [block("b1", "Task:\n((b2))"),
 	};
 }
 
-const debounce = () => Bun.sleep(2_150);
-async function awaitChanges(changed: () => readonly ChangedEvent[], count: number, timeout = 3_000) {
-	const deadline = Date.now() + timeout;
-	while (changed().length < count && Date.now() < deadline) await Bun.sleep(10);
+const debounce = (clock: ManualClock) => clock.pass(2_150);
+async function awaitChanges(clock: ManualClock, changed: () => readonly ChangedEvent[], count: number, timeout = 3_000) {
+	await clock.until(() => changed().length >= count, timeout);
 	expect(changed()).toHaveLength(count);
 	return changed()[count - 1]!;
 }
@@ -170,16 +174,16 @@ describe("Core Launch integration", () => {
 			expect(structuredClone(snapshot.result)).toMatchObject({ kind: "Ok", text: expect.stringContaining("Task:\n## A Overview\nbefore") });
 			await f.success({ op: "bind", args: { launch, agent: "design-worker" } });
 			await f.success({ op: "lock", args: { run: f.run, block: "b2" } });
-			const editedAt = Date.now();
+			const editedAt = f.clock.now();
 			if (operation === "write") {
 				await f.success({ op: "write", args: { run: f.run, block: "b2", text: after } });
 			} else {
 				await f.success({ op: "panel", args: { run: f.run, block: "b2", panel: "A", text: "## A Overview\nafter" } });
 			}
-			await Bun.sleep(150);
+			await f.clock.pass(150);
 			expect(f.changed()).toEqual([]);
-			const event = await awaitChanges(f.changed, 1);
-			expect(Date.now() - editedAt).toBeGreaterThanOrEqual(1_950);
+			const event = await awaitChanges(f.clock, f.changed, 1);
+			expect(f.clock.now() - editedAt).toBeGreaterThanOrEqual(1_950);
 			expect(event.data.launch).toEqual({ id: launch, kind: "prompt", run: f.run });
 			expect(event.data.agents).toEqual(["design-worker"]);
 			expect(event.data.changed).toEqual(["b2"]);
@@ -226,14 +230,14 @@ describe("Core Launch integration", () => {
 		const f = await fixture();
 		const launch = await f.launch();
 		f.edit("b2", "first change");
-		const first = await awaitChanges(f.changed, 1);
+		const first = await awaitChanges(f.clock, f.changed, 1);
 		f.edit("b2", "second change");
-		await debounce();
+		await debounce(f.clock);
 		expect(f.changed()).toHaveLength(1);
 		expect((f.store.readLog(f.ref).launches.get(launch) ?? null)!.notified).toBeNull();
 		expect((f.store.readLog(f.ref).launches.get(launch) ?? null)!.dirty.map(([id]) => id)).toEqual(["b2"]);
 		await f.success({ op: "ack", args: { event: first.data.id } });
-		const second = await awaitChanges(f.changed, 2, 500);
+		const second = await awaitChanges(f.clock, f.changed, 2, 500);
 		expect(second.data.id).not.toBe(first.data.id);
 		expect(structuredClone(second.data.current)).toMatchObject({ kind: "Ok", text: expect.stringContaining("Task:\nsecond change") });
 		expect((f.store.readLog(f.ref).launches.get(launch) ?? null)!.notified).toEqual(first.data.current);
@@ -246,10 +250,10 @@ describe("Core Launch integration", () => {
 		const f = await fixture([block("b1", "((b2 | lines(1..1)))"), block("b2", "before\nignored")]);
 		const launch = await f.launch();
 		f.edit("b2", "after\nignored");
-		const first = await awaitChanges(f.changed, 1);
+		const first = await awaitChanges(f.clock, f.changed, 1);
 		await f.success({ op: "ack", args: { event: first.data.id } });
 		f.edit("b2", "after\ndifferent ignored line");
-		await debounce();
+		await debounce(f.clock);
 		expect(f.changed()).toHaveLength(1);
 		expect((f.store.readLog(f.ref).launches.get(launch) ?? null)!.dirty).toEqual([]);
 		expect((f.store.readLog(f.ref).launches.get(launch) ?? null)!.notified).toEqual(first.data.current);
@@ -259,15 +263,15 @@ describe("Core Launch integration", () => {
 		const f = await fixture();
 		const launch = await f.launch();
 		f.edit("b2", "after");
-		const first = await awaitChanges(f.changed, 1);
+		const first = await awaitChanges(f.clock, f.changed, 1);
 		await f.success({ op: "ack", args: { event: first.data.id } });
 		f.edit("b2", "before");
-		await debounce();
+		await debounce(f.clock);
 		expect(f.changed()).toHaveLength(1);
 		expect((f.store.readLog(f.ref).launches.get(launch) ?? null)!.notified).toBeNull();
 		expect((f.store.readLog(f.ref).launches.get(launch) ?? null)!.dirty).toEqual([]);
 		f.edit("b2", "after");
-		const second = await awaitChanges(f.changed, 2);
+		const second = await awaitChanges(f.clock, f.changed, 2);
 		expect(second.data.current).toEqual(first.data.current);
 	}, 12_000);
 
@@ -275,7 +279,7 @@ describe("Core Launch integration", () => {
 		const f = await fixture();
 		const launch = await f.launch();
 		expect(f.core.deleteBlock(f.ref, "b2")).toBeNull();
-		const event = await awaitChanges(f.changed, 1);
+		const event = await awaitChanges(f.clock, f.changed, 1);
 		expect(event.data.changed).toEqual(["b2"]);
 		expect(event.data.diff).toBe("");
 		expect(event.data.current).toMatchObject({
@@ -294,7 +298,7 @@ describe("Core Launch integration", () => {
 		const launch = await f.launch();
 		const snapshot = (f.store.readLog(f.ref).launches.get(launch) ?? null)!.snapshot;
 		f.edit("b2", "rebased");
-		const first = await awaitChanges(f.changed, 1);
+		const first = await awaitChanges(f.clock, f.changed, 1);
 		expect(await f.success({ op: "rebase", args: { launch } })).toEqual({ baseline: expect.stringContaining("Task:\nrebased") });
 		expect((f.store.readLog(f.ref).launches.get(launch) ?? null)!.baselines).toEqual([
 			prompt(f, "Task:\nbefore"),
@@ -304,7 +308,7 @@ describe("Core Launch integration", () => {
 		expect((f.store.readLog(f.ref).launches.get(launch) ?? null)!.notified).toBeNull();
 		error(await f.send({ op: "ack", args: { event: first.data.id } }), "UnknownEvent");
 		f.edit("b2", "changed again");
-		const second = await awaitChanges(f.changed, 2);
+		const second = await awaitChanges(f.clock, f.changed, 2);
 		expect(second.data.diff).toBe(references.unifiedDiff(prompt(f, "Task:\nrebased"), prompt(f, "Task:\nchanged again")));
 		expect(second.data.diff).toContain("-rebased");
 		expect((f.store.readLog(f.ref).launches.get(launch) ?? null)!.snapshot).toEqual(snapshot);
@@ -337,15 +341,15 @@ describe("Core Launch integration", () => {
 		const f = await fixture();
 		const launch = await f.launch();
 		f.edit("b2", "first unacknowledged");
-		const first = await awaitChanges(f.changed, 1);
+		const first = await awaitChanges(f.clock, f.changed, 1);
 		f.disconnect();
 		f.edit("b2", "offline change");
-		await debounce();
+		await debounce(f.clock);
 		expect(f.changed()).toHaveLength(1);
 		expect((f.store.readLog(f.ref).launches.get(launch) ?? null)!.notified).toBeNull();
 		f.edit("b2", "just before reconnect");
 		await f.connect();
-		const second = await awaitChanges(f.changed, 2, 500);
+		const second = await awaitChanges(f.clock, f.changed, 2, 500);
 		expect(second.data.id).not.toBe(first.data.id);
 		expect(structuredClone(second.data.current)).toMatchObject({
 			kind: "Ok",
@@ -394,7 +398,7 @@ describe("Launch execution contract and lifecycle guards", () => {
 		await f.success({ op: "set", args: { run: f.run, block: "b4", field: "agent", value: null } });
 		await f.success({ op: "set", args: { run: f.run, block: "b4", field: "isolated", value: true } });
 		expect((f.store.readLog(f.ref).launches.get("l1") ?? null)!.dirty).toEqual([]);
-		await debounce();
+		await debounce(f.clock);
 		expect(f.changed()).toEqual([]);
 		expect(
 			f.store
@@ -450,7 +454,7 @@ describe("Launch execution contract and lifecycle guards", () => {
 		expect(baselines[1]).toContain("later");
 		expect(baselines[1]).toContain("text of file:new.txt");
 		expect((f.store.readLog(f.ref).launches.get(launch) ?? null)!.dirty).toEqual([["b2", lateSeq]]);
-		await debounce();
+		await debounce(f.clock);
 		expect(f.changed()).toEqual([]);
 		expect((f.store.readLog(f.ref).launches.get(launch) ?? null)!.dirty).toEqual([]);
 	}, 8_000);
@@ -472,11 +476,11 @@ describe("Launch execution contract and lifecycle guards", () => {
 		const f = await fixture(undefined, gated);
 		const launch = await f.launch();
 		f.edit("b2", "first ((file:new.txt))");
-		await debounce();
+		await debounce(f.clock);
 		expect(f.changed()).toEqual([]);
 		f.edit("b2", "latest ((file:other.txt))");
 		release();
-		const event = await awaitChanges(f.changed, 1);
+		const event = await awaitChanges(f.clock, f.changed, 1);
 		const judged =
 			'Task:\nlatest <external source="file:other.txt" fetched="2026-01-01T00:00:00.000Z">\ntext of file:other.txt\n</external>';
 		expect(structuredClone(event.data.current)).toMatchObject({ kind: "Ok", text: expect.stringContaining(judged) });
@@ -493,7 +497,7 @@ describe("Launch execution contract and lifecycle guards", () => {
 			text: expect.stringContaining("Task:\nfirst result"),
 		});
 		f.edit("b1", "Changed task:\n((b2.result))");
-		const event = await awaitChanges(f.changed, 1);
+		const event = await awaitChanges(f.clock, f.changed, 1);
 		expect(structuredClone(event.data.current)).toMatchObject({
 			kind: "Ok",
 			text: expect.stringContaining("Changed task:\nsecond result"),

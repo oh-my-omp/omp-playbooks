@@ -21,6 +21,7 @@ import { checks } from "../src/service/checks";
 import { Core, type PaneControl } from "../src/service/core";
 import { references } from "../src/service/references";
 import { createStore } from "../src/service/store";
+import { ManualClock } from "./manual-clock";
 
 const BASE_TIME = Date.parse("2026-10-11T00:00:00.000Z");
 const template: PlaybookDoc = {
@@ -72,7 +73,7 @@ function fixture(doc: PlaybookDoc = template) {
 	store.write(templateRef, store.serialize(doc, null));
 	const cores: Core[] = [];
 	fixtures.push({ directory, cores });
-	let clock = BASE_TIME;
+	const clock = new ManualClock(BASE_TIME);
 	let fetchCalls = 0;
 	let fetched: FetchOutcome = { ok: true, at: BASE_TIME, value: { kind: "file", text: "External instruction" } };
 	const panes: PaneControl = {
@@ -85,7 +86,8 @@ function fixture(doc: PlaybookDoc = template) {
 			references,
 			checks,
 			panes,
-			now: () => clock,
+			now: () => clock.now(),
+			scheduler: clock,
 			fetcher: {
 				fetch: async () => {
 					fetchCalls++;
@@ -115,6 +117,7 @@ function fixture(doc: PlaybookDoc = template) {
 			resolve(event);
 		};
 		eventWaiters.add(notify);
+		clock.fireDue();
 		return promise;
 	}
 	let requestNumber = 0;
@@ -138,9 +141,7 @@ function fixture(doc: PlaybookDoc = template) {
 		persisted,
 		newCore,
 		nextEvent,
-		setTime: (value: number) => {
-			clock = value;
-		},
+		setTime: (value: number) => clock.jump(value),
 		setFetched: (outcome: FetchOutcome) => {
 			fetched = outcome;
 		},
