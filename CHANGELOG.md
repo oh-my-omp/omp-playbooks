@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- `test/ui-e2e.suite.ts` covers every UI surface of the extension (the `playbook_*` tool cards, `playbook-event` notices, `/playbook-add` and `/playbook-show`) with oh-my-omp/shared's dual-backend UI E2E, in omp's terminal and in headless Tern; `bun ../shared/e2e.ts . --require-tern` runs it by hand, CI does not. The shared copy of `ui-e2e.ts` comes with it.
+
+### Fixed
+
+- A `playbook_*` card's head in the terminal now draws its summary muted, and a refusal or compile error draws its values in the error colour in the terminal and in Tern; both styles were set as a node `tone`, which neither paints on text.
+
 ## [0.2.5] - 2026-12-10
 
 ### Changed

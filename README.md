@@ -466,3 +466,9 @@ There is no design-approval state and no automatic transition from checks to `do
 bun x tsc --noEmit -p tsconfig.json
 bun test
 ```
+
+`test/ui-e2e.suite.ts` drives a real omp, once in a terminal and once in headless Tern, against a scripted model: the `playbook_*` cards against a document service started from this checkout, `playbook-event` notices replayed from a session file, and `/playbook-add` and `/playbook-show`. It runs by hand only, with `omp` and `tern` on `PATH` and a checkout of [oh-my-omp/shared](https://github.com/oh-my-omp/shared) beside this one:
+
+```sh
+bun ../shared/e2e.ts . --require-tern
+```
