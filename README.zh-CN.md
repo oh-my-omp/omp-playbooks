@@ -466,3 +466,9 @@ Python 编排会设置 **Python 变量** `PLAYBOOK_DOC`、`PLAYBOOK_RUN`（Playb
 bun x tsc --noEmit -p tsconfig.json
 bun test
 ```
+
+`test/ui-e2e.suite.ts` 让真实 omp 分别在终端和无头 Tern 中对接脚本化模型运行：`playbook_*` 工具卡对接从本检出启动的文档服务，`playbook-event` 通知从会话文件重放，另含 `/playbook-add` 与 `/playbook-show`。它只手动运行，需要 `PATH` 上有 `omp` 与 `tern`，并在本仓旁边检出 [oh-my-omp/shared](https://github.com/oh-my-omp/shared)：
+
+```sh
+bun ../shared/e2e.ts . --require-tern
+```
