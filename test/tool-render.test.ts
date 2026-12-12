@@ -158,11 +158,10 @@ function headParts(row: UiNode | undefined): {
 	const children = nodes(row.children());
 	const texts = children.filter((child) => child.kind === "text");
 	const glyph = children.find((child) => child.kind === "icon" || child.kind === "spinner");
-	const summary = texts[1] === undefined ? undefined : propsOf(texts[1]);
 	return {
 		...(glyph === undefined ? {} : { glyph: { kind: glyph.kind, name: propsOf(glyph).name, tone: propsOf(glyph).tone } }),
 		label: propsOf(texts[0]).spans,
-		...(summary === undefined ? {} : { summary: { spans: summary.spans, tone: summary.tone } }),
+		...(texts[1] === undefined ? {} : { summary: propsOf(texts[1]).spans }),
 	};
 }
 
@@ -279,7 +278,7 @@ for (const item of toolCases) {
 		expect(headParts(terminal[0])).toEqual({
 			glyph: { kind: "icon", name: "status.success", tone: "success" },
 			label: [{ s: "toolTitle strong", t: item.label }],
-			summary: { spans: [{ t: item.summary }], tone: "muted" },
+			summary: [{ s: "muted", t: item.summary }],
 		});
 		expect(kvItems(terminal.slice(1))).toEqual(item.items);
 
@@ -326,18 +325,16 @@ test("a compiled or launched prompt appears as a code node only when the card is
 	}
 });
 
-test("a refused call shows the error code and reason in an error-toned kv under a failed head row", async () => {
+test("a refused call shows the error code and reason as error-styled kv values under a failed head row", async () => {
 	const s = await session(() => ({ ok: false, code: "UnknownBlock", message: "Block b9 does not exist" }));
 	const tool = s.tool("playbook_compile");
 	const result = await s.execute("playbook_compile", { blocks: ["b9"] });
 	expect(result.isError).toBe(true);
 	const terminal = nodes(tool.renderResult?.(result, COLLAPSED, THEME));
 	expect(headParts(terminal[0]).glyph).toEqual({ kind: "icon", name: "status.error", tone: "error" });
-	const kv = nodesIn(terminal.slice(1)).find((node) => node.kind === "kv");
-	expect(propsOf(kv).tone).toBe("error");
-	expect(propsOf(kv).items).toEqual([
-		{ k: "错误", v: "UnknownBlock" },
-		{ k: "原因", v: "Block b9 does not exist" },
+	expect(kvItems(terminal.slice(1))).toEqual([
+		{ k: "错误", v: [{ s: "error", t: "UnknownBlock" }] },
+		{ k: "原因", v: [{ s: "error", t: "Block b9 does not exist" }] },
 	]);
 });
 
@@ -348,7 +345,7 @@ test("the pending call draws a spinner head row in the terminal and nothing in T
 	expect(headParts(nodes(tool.renderCall?.({ run: "r1", snooze_seconds: 60 }, pending, THEME))[0])).toEqual({
 		glyph: { kind: "spinner", name: undefined, tone: undefined },
 		label: [{ s: "toolTitle strong", t: "Playbook: 时间线" }],
-		summary: { spans: [{ t: "推迟 60 秒 · r1" }], tone: "muted" },
+		summary: [{ s: "muted", t: "推迟 60 秒 · r1" }],
 	});
 	expect(headParts(nodes(tool.renderCall?.({ kind: "update" }, pending, THEME))[0])).toEqual({
 		glyph: { kind: "spinner", name: undefined, tone: undefined },
@@ -364,7 +361,7 @@ test("a check that inspected no blocks says so in the head and body instead of l
 	const result = await s.execute("playbook_check", { run: "r1", no_blocks: true, version: "v1", result: "judge_unavailable" });
 	expect(result.isError).toBe(false);
 	const terminal = nodes(tool.renderResult?.(result, COLLAPSED, THEME));
-	expect(headParts(terminal[0]).summary).toEqual({ spans: [{ t: "评审不可用 · 无块 · r1" }], tone: "muted" });
+	expect(headParts(terminal[0]).summary).toEqual([{ s: "muted", t: "评审不可用 · 无块 · r1" }]);
 	expect(kvItems(terminal.slice(1))).toContainEqual({ k: "块", v: "无块" });
 });
 
