@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
 ### Added
 
 - `test/ui-e2e.suite.ts` covers every UI surface of the extension (the `playbook_*` tool cards, `playbook-event` notices, `/playbook-add` and `/playbook-show`) with oh-my-omp/shared's dual-backend UI E2E, in omp's terminal and in headless Tern; `bun ../shared/e2e.ts . --require-tern` runs it by hand, CI does not. The shared copy of `ui-e2e.ts` comes with it.
