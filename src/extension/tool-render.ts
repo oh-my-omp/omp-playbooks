@@ -577,17 +577,19 @@ function headRow(name: ToolName, view: ToolView | undefined, state: HeadStatus |
 		children: [
 			state !== undefined && glyph(state),
 			node("text", { spans: [{ s: "toolTitle strong", t: toolLabel(name) }], truncate: "end" }),
-			summary !== "" && node("text", { tone: "muted", spans: [{ t: summary }], truncate: "end", grow: 1 }),
+			summary !== "" && node("text", { spans: [{ s: "muted", t: summary }], truncate: "end", grow: 1 }),
 		],
 	});
 }
 
 type Item = { readonly k: string; readonly v: string };
 
+// `tone` is chrome colour that neither omp's terminal nor Tern paints on `kv` text, so an error state styles the values.
 function kv(items: readonly (Item | false)[], tone?: "error"): JSXNode {
 	return node("kv", {
-		...(tone !== undefined ? { tone } : {}),
-		items: items.filter((item): item is Item => item !== false).map((item) => ({ k: item.k, v: item.v })),
+		items: items
+			.filter((item): item is Item => item !== false)
+			.map((item) => ({ k: item.k, v: tone === "error" ? [{ s: "error", t: item.v }] : item.v })),
 	});
 }
 
