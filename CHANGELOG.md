@@ -9,6 +9,7 @@
 
 ### Changed
 
+- Updated the shared copy of `tool-entry.ts` to oh-my-omp/shared@cdfac9e.
 - Changed tool descriptions to a one-sentence purpose followed by the tool's help topic index
 - Changed help:// URLs for Playbook tools to cover all playbook_* tools rather than only playbook_open
 
