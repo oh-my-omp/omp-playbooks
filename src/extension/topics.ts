@@ -5,6 +5,7 @@ import { language } from "../../omomp-shared/i18n";
 import type { ToolTopicDoc } from "../../omomp-shared/internal-url";
 
 const FILE = /^(playbook_[a-z_]+)\.([a-z-]+)\.md$/;
+const TOPIC_INDEX_HEADER = "Topics — read the one a call needs before making it:";
 const FENCED = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/;
 const header = z.object({ title: z.string().min(1), when: z.string().min(1) }).strict();
 
@@ -17,6 +18,11 @@ function languageSection(): string {
 		"",
 		"Text already in the file stays exactly as written: never translate it, also when you edit around it. The role words of `## A Where · …` panels stay English.",
 	].join("\n");
+}
+
+export function toolDescription(body: string, topics: readonly ToolTopicDoc[]): string {
+	if (topics.length === 0) return body;
+	return [body, "", TOPIC_INDEX_HEADER, ...topics.map((doc) => `- \`help://${doc.tool}/${doc.topic}\` — ${doc.when}`)].join("\n");
 }
 
 export function playbookTopics(dir = join(import.meta.dir, "topics")): readonly ToolTopicDoc[] {
