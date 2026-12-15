@@ -63,7 +63,7 @@ omp plugin install 'https://github.com/oh-my-omp/omp-playbooks#release'
 
 When the extension loads and finds `tern` on `PATH`, it links the package's `tern-plugin/` into Tern; it skips this when the same directory is already linked. Without `tern` it links nothing and the install still succeeds, so a machine without Tern can carry the plugin; a main session in a Tern pane whose omp has no `tern` on `PATH` gets a warning, and the next extension load that finds `tern` links the plugin. The link points at the omp install directory itself. The Tern daemon reloads plugin files edited in place, but an upgrade replaces the whole install directory, which leaves the daemon on a missing link target or an old version. The extension therefore compares the version in `tern-plugin/plugin.toml` with the version the daemon loaded, runs `tern plugin reload` when they differ, and reports the outcome in the next main session that runs in a Tern pane. If the versions still differ after the reload it only warns and does not abort the install; the next extension load compares again.
 
-Beyond that link, the extension acts only when omp runs in a Tern pane managed by the session daemon, which sets `TERN_PANE` to the pane's numeric ID. An omp started anywhere else (a plain terminal, `omp -p`, a missing or non-numeric `TERN_PANE`) gets nothing from it: no `playbook_*` tools, no `playbook://` or `help://playbook_open/*` URLs, no commands, no notices and no eval rewriting.
+Beyond that link, the extension acts only when omp runs in a Tern pane managed by the session daemon, which sets `TERN_PANE` to the pane's numeric ID. An omp started anywhere else (a plain terminal, `omp -p`, a missing or non-numeric `TERN_PANE`) gets nothing from it: no `playbook_*` tools, no `playbook://` or `help://playbook_*/*` URLs, no commands, no notices and no eval rewriting.
 
 **Pulling the repository or restarting a session does not update the installed plugin copy.** If an older version is installed, update it first:
 
@@ -363,7 +363,21 @@ Reads, listings, and simple timeline posts go through the `playbook://` internal
 
 Mutating operations use flat, `op`-free JSON tools (passed via `playbook_<name> --json '{…}'` or CLI flags in bash, or `await tool.playbook_<name>({…})` in eval). `doc` can be omitted only when exactly one document is connected; `run` is omitted to act on the Playbook file itself.
 
-Each tool's description is kept within 200 characters. Domain guides live in `src/extension/topics/` and are exposed natively via `docTopics` and registered on the shared `help://` hub as three topics under `help://playbook_open/`: `format-outline`, `slots-references`, and `execution` (with `OMOMP_LANG` language rules injected dynamically on every read).
+Each tool's description is a sentence under 100 characters saying what the tool is for, followed by an index of that tool's own `help://` topics; the index is generated from the same topic files that `docTopics` returns, so the two always match. The topics live in `src/extension/topics/` (`<tool>.<topic>.md`), are exposed natively via `docTopics` and are registered on the shared `help://` hub:
+
+| Topic | When the model reads it |
+|---|---|
+| `help://playbook_open/format-outline` | before writing a Playbook YAML, adding a block, editing text or design, or replacing a panel (with the `OMOMP_LANG` language rule injected on every read) |
+| `help://playbook_open/slots-references` | before writing a `{{…}}` slot or a `((…))` reference |
+| `help://playbook_open/execution` | before running a block or answering a launch, stop or `block_changed` notice (with the language rule injected on every read) |
+| `help://playbook_edit_content/locking` | before editing an existing block, or after a `NotLocked` error: one call locks, edits and unlocks; an interrupt by the person applies nothing |
+| `help://playbook_edit_structure/blocks` | before adding, moving or removing a block or changing its presets: new-block defaults, the block lock, and which presets reach a Launch |
+| `help://playbook_compile/expansion` | before compiling or refreshing a reference: what compiling expands, and that external references are fetched once and refreshed only by `refetch` |
+| `help://playbook_check/flow` | before submitting a verdict: inspect `…/checks` first, report under its `version`; checks never gate a launch |
+| `help://playbook_timeline/records` | before posting or reading a timeline: paging with `next_after` and posting through `write playbook://…/timeline` |
+| `help://playbook_launch/lifecycle` | before creating, binding, rebasing or closing a Launch: prompt blocks run through `playbook.agent`/`playbook.run`, orchestration blocks through this tool and `playbook.exec` |
+
+For example, `playbook_compile --help` starts with "Compile Playbook blocks into their final expanded prompt, or refetch their external references." and ends with the line ``- `help://playbook_compile/expansion` — before compiling blocks or refreshing a file or GitHub reference``.
 
 | Tool | Arguments |
 |---|---|

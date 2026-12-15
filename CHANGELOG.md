@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added per-tool help topics for block locking, block structure, compile expansion, check flow, timeline records and launch lifecycle
+- Added a generated index of each tool's help topics to its description
+
+### Changed
+
+- Changed tool descriptions to a one-sentence purpose followed by the tool's help topic index
+- Changed help:// URLs for Playbook tools to cover all playbook_* tools rather than only playbook_open
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

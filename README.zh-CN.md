@@ -63,7 +63,7 @@ omp plugin install 'https://github.com/oh-my-omp/omp-playbooks#release'
 
 扩展加载时若在 `PATH` 找到 `tern`，就把包内的 `tern-plugin/` 链接到 Tern；已链接到同一目录时跳过。找不到 `tern` 时不链接，安装照样成功，因此没装 Tern 的机器也能装上插件；运行于 Tern pane、但 omp 的 `PATH` 里没有 `tern` 的主会话会收到警告，之后找到 `tern` 的那次扩展加载会补上链接。链接的就是 omp 安装目录本身。Tern 守护进程会自己重新加载原地修改的插件文件，但升级会整个替换安装目录，守护进程会停在“链接目标不存在”或旧版本上。所以扩展随后比较 `tern-plugin/plugin.toml` 的版本和守护进程已加载的版本，不同时执行 `tern plugin reload`，并在下一个运行于 Tern pane 的主会话提示结果。重新加载后版本仍不一致时只警告、不中断安装，下次加载扩展会再比较。
 
-除这一链接外，扩展只在 omp 运行于 session daemon 托管的 Tern pane 时起作用；daemon 把 `TERN_PANE` 设为该 pane 的数字 ID。在别处启动的 omp（普通终端、`omp -p`、没有或不是数字的 `TERN_PANE`）不会从扩展得到任何内容：没有 `playbook_*` 工具、`playbook://` 或 `help://playbook_open/*` URL，没有命令、通知，也不改写 eval。
+除这一链接外，扩展只在 omp 运行于 session daemon 托管的 Tern pane 时起作用；daemon 把 `TERN_PANE` 设为该 pane 的数字 ID。在别处启动的 omp（普通终端、`omp -p`、没有或不是数字的 `TERN_PANE`）不会从扩展得到任何内容：没有 `playbook_*` 工具、`playbook://` 或 `help://playbook_*/*` URL，没有命令、通知，也不改写 eval。
 
 **拉取仓库或重启会话不会更新已安装的插件副本。** 已安装过旧实现时先更新：
 
@@ -363,7 +363,21 @@ subagent 收到的是冻结文本，不是 UI、实时设计页或隐式 Playboo
 
 写操作工具采用无 `op` 枚举的扁平 JSON 参数（在 bash 中通过 `playbook_<name> --json '{…}'` 或 CLI 选项传入，在 eval 中通过 `await tool.playbook_<name>({…})` 调用）。只有恰好连接了一份文档时才能省略 `doc`；省略 `run` 即作用于 Playbook 文件本身。
 
-所有工具的 `description` 均控制在 200 字符以内。领域指南位于 `src/extension/topics/`，同时通过原生 `docTopics` 与共享 `help://` 总线暴露为 `help://playbook_open/` 下的 3 篇专题：`format-outline`、`slots-references`、`execution`（每次读取动态注入 `OMOMP_LANG` 语言规则）。
+每个工具的 `description` 先用一句不到 100 字符的话说明用途，后面接该工具自己的 `help://` 专题索引；索引与 `docTopics` 返回的专题出自同一批专题文件，两者始终一致。专题位于 `src/extension/topics/`（`<工具>.<专题>.md`），通过原生 `docTopics` 暴露，并注册到共享 `help://` 总线：
+
+| 专题 | 模型何时读取 |
+|---|---|
+| `help://playbook_open/format-outline` | 写 Playbook YAML、加块、改正文或设计稿、替换面板之前（每次读取动态注入 `OMOMP_LANG` 语言规则） |
+| `help://playbook_open/slots-references` | 写 `{{…}}` 槽位或 `((…))` 引用之前 |
+| `help://playbook_open/execution` | 运行块，或回应 launch、stop、`block_changed` 通知之前（每次读取动态注入语言规则） |
+| `help://playbook_edit_content/locking` | 编辑已有块之前，或遇到 `NotLocked` 错误之后：一次调用内加锁、修改、解锁；人打断时不应用任何修改 |
+| `help://playbook_edit_structure/blocks` | 增加、移动、删除块或修改预设之前：新块的默认值、块锁，以及哪些预设会带进 Launch |
+| `help://playbook_compile/expansion` | 编译或刷新引用之前：编译展开什么，外部引用只拉取一次、只有 `refetch` 会刷新 |
+| `help://playbook_check/flow` | 提交判定之前：先读 `…/checks`，按其中的 `version` 报告；检查从不阻止启动 |
+| `help://playbook_timeline/records` | 发布或读取时间线之前：用 `next_after` 翻页，用 `write playbook://…/timeline` 发布 |
+| `help://playbook_launch/lifecycle` | 创建、绑定、rebase 或关闭 Launch 之前：提示词块走 `playbook.agent`/`playbook.run`，编排块走本工具加 `playbook.exec` |
+
+例如 `playbook_compile --help` 以 “Compile Playbook blocks into their final expanded prompt, or refetch their external references.” 开头，以 ``- `help://playbook_compile/expansion` — before compiling blocks or refreshing a file or GitHub reference`` 这一行结尾。
 
 | 工具 | 参数 |
 |---|---|

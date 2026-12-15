@@ -68,7 +68,7 @@ test("a main session in a daemon Tern pane registers all eight tools as discover
 	for (const tool of h.tools.values()) {
 		expect(tool.loadMode).toBe("discoverable");
 		expect(tool.defaultInactive).toBeUndefined();
-		expect(typeof tool.docTopics).toBe(tool.name === "playbook_open" ? "function" : "undefined");
+		expect(typeof tool.docTopics).toBe(tool.name === "playbook_run" ? "undefined" : "function");
 	}
 	const first = [...h.tools.values()];
 	await h.event("session_start");
@@ -77,14 +77,15 @@ test("a main session in a daemon Tern pane registers all eight tools as discover
 	});
 });
 
-test("every tool description fits the 200 characters the system prompt keeps and never links the host-only tool:// scheme", async () => {
+test("every tool description indexes exactly its own help topics and never links the host-only tool:// scheme", async () => {
 	const h = await harness();
 	await h.event("session_start");
 	for (const tool of h.tools.values()) {
-		expect(tool.description.length).toBeLessThanOrEqual(200);
+		const indexed = [...tool.description.matchAll(/^- `help:\/\/([^/`]+)\/([^`]+)` — /gm)].map((match) => `${match[1]}/${match[2]}`);
+		expect(indexed).toEqual(Object.keys(tool.docTopics?.() ?? {}).map((topic) => `${tool.name}/${topic}`));
 		expect(tool.description).not.toContain(FORBIDDEN_TOOL_SCHEME);
 	}
-	expect(h.tools.get("playbook_open")!.description).toContain("help://playbook_open/");
+	expect(Object.keys(h.tools.get("playbook_open")!.docTopics!())).toEqual(TOPICS);
 });
 
 test("topics are consolidated into 3 help://playbook_open/* entries via docTopics and registerToolTopics", async () => {
@@ -92,7 +93,11 @@ test("topics are consolidated into 3 help://playbook_open/* entries via docTopic
 	await h.event("session_start");
 	expect(h.warnings).toEqual([]);
 	expect(InternalUrlRouter.instance().getHandler("tool")).toBeUndefined();
-	expect(playbookTopics().map((doc) => `${doc.tool}/${doc.topic}`)).toEqual(TOPICS.map((topic) => `playbook_open/${topic}`));
+	expect(
+		playbookTopics()
+			.filter((doc) => doc.tool === "playbook_open")
+			.map((doc) => doc.topic),
+	).toEqual(TOPICS);
 	expect(listToolTopics("playbook_open").map((doc) => doc.topic)).toEqual(TOPICS);
 	const openDocTopics = h.tools.get("playbook_open")!.docTopics!();
 	expect(Object.keys(openDocTopics)).toEqual(TOPICS);

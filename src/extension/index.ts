@@ -42,7 +42,7 @@ import {
 	toolLabel,
 	toolViews,
 } from "./tool-render";
-import { playbookTopics } from "./topics";
+import { playbookTopics, toolDescription } from "./topics";
 
 const ORCHESTRATION = /^\s*```(js|py)\s*\n([\s\S]*)\n```\s*$/;
 const ROLE_PREFIX: Readonly<Record<"where" | "what" | "how", RegExp>> = {
@@ -452,8 +452,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			label: toolLabel("playbook_open"),
 			parameters: schemas.playbook_open.parameters,
 			toInternal: schemas.playbook_open.toInternal,
-			description:
-				"Connect to a Playbook YAML (opens Tern pane if needed). Read/write via playbook:// URLs; topics: help://playbook_open/{format-outline,slots-references,execution}.",
+			description: "Connect to a Playbook YAML, opening its Tern pane if needed, then read it via playbook:// URLs.",
 			run: (params, ctx) => open(params.doc, ctx),
 		} satisfies Tool<"playbook_open">,
 		{
@@ -461,8 +460,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			label: toolLabel("playbook_edit_content"),
 			parameters: schemas.playbook_edit_content.parameters,
 			toInternal: schemas.playbook_edit_content.toInternal,
-			description:
-				"Edit a Playbook block's title, body/design text, panel, or exact find/replace. Locks block; NotLocked means human interrupted. See help://playbook_open/format-outline.",
+			description: "Edit a Playbook block's title, body or design text, one panel, or an exact find/replace.",
 			run: (params, ctx) => {
 				const scope = { ...scoped(params.run), block: params.block };
 				return editBlockWithLock(params.doc, ctx, scope, async (lockedResult, client) => {
@@ -505,8 +503,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			label: toolLabel("playbook_edit_structure"),
 			parameters: schemas.playbook_edit_structure.parameters,
 			toInternal: schemas.playbook_edit_structure.toInternal,
-			description:
-				"Add, move, or remove Playbook blocks, or set task block metadata (agent, isolation, status, tracked). See help://playbook_open/format-outline.",
+			description: "Add, move or remove Playbook blocks, or set a task block's agent, isolation, status or tracking.",
 			run: async (params, ctx) => {
 				switch (params.kind) {
 					case "insert_task": {
@@ -612,8 +609,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			label: toolLabel("playbook_compile"),
 			parameters: schemas.playbook_compile.parameters,
 			toInternal: schemas.playbook_compile.toInternal,
-			description:
-				"Compile blocks into their final expanded prompt, or set refetch: true with targets to refresh external references. See help://playbook_open/slots-references.",
+			description: "Compile Playbook blocks into their final expanded prompt, or refetch their external references.",
 			run: async (params, ctx) => {
 				switch (params.kind) {
 					case "compile":
@@ -633,8 +629,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			label: toolLabel("playbook_check"),
 			parameters: schemas.playbook_check.parameters,
 			toInternal: schemas.playbook_check.toInternal,
-			description:
-				"Submit judge check verdict for inspected blocks (inspect via read playbook://<doc>[/<run>]/checks first). Checks never gate a launch.",
+			description: "Submit the judge verdict for Playbook blocks inspected via read playbook://…/checks.",
 			run: async (params, ctx) => {
 				let blocks = params.blocks;
 				if (blocks === undefined) {
@@ -654,7 +649,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			label: toolLabel("playbook_run"),
 			parameters: schemas.playbook_run.parameters,
 			toInternal: schemas.playbook_run.toInternal,
-			description: "Start a new Run (fresh todo copy of Playbook) or finish an existing Run. List Runs via read playbook://.",
+			description: "Start a Run (a fresh todo copy of the Playbook) or finish one; list Runs via read playbook://.",
 			run: (params, ctx) =>
 				params.kind === "start"
 					? request(params.doc, ctx, {
@@ -668,8 +663,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			label: toolLabel("playbook_timeline"),
 			parameters: schemas.playbook_timeline.parameters,
 			toInternal: schemas.playbook_timeline.toInternal,
-			description:
-				"Append a structured record (update/result/failure/retrospective) to a timeline or snooze a Run's update reminder. Read via playbook://<doc>[/<run>]/timeline.",
+			description: "Append an update, result, failure or retrospective record to a timeline, or snooze a reminder.",
 			run: (params, ctx) => {
 				if (params.kind === "snooze") {
 					return request(params.doc, ctx, { op: "snooze", args: { run: params.run, after: params.after } });
@@ -693,8 +687,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			label: toolLabel("playbook_launch"),
 			parameters: schemas.playbook_launch.parameters,
 			toInternal: schemas.playbook_launch.toInternal,
-			description:
-				"Create, bind, rebase, or close a Launch. Inspect via read playbook://<doc>[/<run>]/launches/<id>. Prefer playbook.agent/playbook.run in eval (help://playbook_open/execution).",
+			description: "Create, bind, rebase or close a Launch; prompt blocks run more simply via eval's playbook.agent.",
 			run: (params, ctx) => {
 				switch (params.kind) {
 					case "launch":
@@ -751,7 +744,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				label: tool.label,
 				parameters: tool.parameters,
 				loadMode: "discoverable",
-				description: tool.description,
+				description: toolDescription(tool.description, ownTopics),
 				...(ownTopics.length > 0 ? { docTopics: toDocTopics(ownTopics) } : {}),
 				mergeCallAndResult: true,
 				async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
